@@ -186,7 +186,7 @@ module Invidious::Channels::Channels
 
     LOGGER.trace("fetch_channel: #{ucid} : Extracting videos from channel")
     videos.select(SearchVideo).each do |video|
-      new_video = ChannelVideo.new({
+      video = ChannelVideo.new({
         id:                 video.id,
         title:              video.title,
         published:          video.published,
