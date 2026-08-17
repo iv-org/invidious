@@ -169,7 +169,16 @@ module Invidious::Channels::Channels
       raise ex
     end
 
+<<<<<<< HEAD
     author = channel.author
+=======
+  # Deleted channels raise a `InfoException` exception.
+  begin
+    channel = get_about_info(ucid)
+  rescue ex
+    raise ex
+  end
+>>>>>>> e2083c1ed (Add new error message to use NotFoundException instead)
 
     LOGGER.trace("fetch_channel: #{ucid} : author = #{author}, auto_generated = #{channel.auto_generated}")
 
