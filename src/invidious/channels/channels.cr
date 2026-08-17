@@ -162,23 +162,9 @@ module Invidious::Channels::Channels
     LOGGER.debug("fetch_channel: #{ucid}")
     LOGGER.trace("fetch_channel: #{ucid} : pull_all_videos = #{pull_all_videos}")
 
-    # Deleted channels raise a `InfoException` exception.
-    begin
-      channel = Invidious::Channels::About.get_about_info(ucid)
-    rescue ex
-      raise ex
-    end
+    channel = Invidious::Channels::About.get_about_info(ucid)
 
-<<<<<<< HEAD
     author = channel.author
-=======
-  # Deleted channels raise a `InfoException` exception.
-  begin
-    channel = get_about_info(ucid)
-  rescue ex
-    raise ex
-  end
->>>>>>> e2083c1ed (Add new error message to use NotFoundException instead)
 
     LOGGER.trace("fetch_channel: #{ucid} : author = #{author}, auto_generated = #{channel.auto_generated}")
 
@@ -208,17 +194,17 @@ module Invidious::Channels::Channels
         views:              video.views,
       })
 
-      LOGGER.trace("fetch_channel: #{ucid} : video #{new_video.id} : Updating or inserting video")
+      LOGGER.trace("fetch_channel: #{ucid} : video #{video.id} : Updating or inserting video")
 
       # We don't include the 'premiere_timestamp' here because channel pages don't include them,
       # meaning the above timestamp is always null
-      was_insert = Invidious::Database::ChannelVideos.insert(new_video)
+      was_insert = Invidious::Database::ChannelVideos.insert(video)
 
       if was_insert
-        LOGGER.trace("fetch_channel: #{ucid} : video #{new_video.id} : Inserted, updating subscriptions")
-        NOTIFICATION_CHANNEL.send(VideoNotification.from_video(new_video))
+        LOGGER.trace("fetch_channel: #{ucid} : video #{video.id} : Inserted, updating subscriptions")
+        NOTIFICATION_CHANNEL.send(VideoNotification.from_video(video))
       else
-        LOGGER.trace("fetch_channel: #{ucid} : video #{new_video.id} : Updated")
+        LOGGER.trace("fetch_channel: #{ucid} : video #{video.id} : Updated")
       end
     end
 
