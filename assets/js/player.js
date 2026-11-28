@@ -607,8 +607,6 @@ const toggle_captions = (function () {
     };
 })();
 
-https://invidious.tiekoetter.com/watch?v=N1-Jc1suHT8
-
 // For real-time updates to captions (if currently showing)
 function update_captions() {
     if (document.body.querySelector('.vjs-text-track-cue')) {
