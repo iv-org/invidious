@@ -615,8 +615,12 @@ function update_captions() {
 }
 
 function toggle_fullscreen() {
-    // if fullscreen is handled by the browser => ignore
-    if (document.fullscreenElement === document.querySelector('#player_html5_api')) return;
+    // if fullscreen is handled by the browser
+    if (document.fullscreenElement === document.querySelector('#player_html5_api')) {
+        document.exitFullscreen();
+        return;
+    }
+    // otherwise handle by videojs
     player.isFullscreen() ? player.exitFullscreen() : player.requestFullscreen();
 }
 
