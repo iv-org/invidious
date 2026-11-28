@@ -607,6 +607,8 @@ const toggle_captions = (function () {
     };
 })();
 
+https://invidious.tiekoetter.com/watch?v=N1-Jc1suHT8
+
 // For real-time updates to captions (if currently showing)
 function update_captions() {
     if (document.body.querySelector('.vjs-text-track-cue')) {
@@ -615,6 +617,8 @@ function update_captions() {
 }
 
 function toggle_fullscreen() {
+    // if fullscreen is handled by the browser => ignore
+    if (document.fullscreenElement === document.querySelector('#player_html5_api')) return;
     player.isFullscreen() ? player.exitFullscreen() : player.requestFullscreen();
 }
 
