@@ -333,7 +333,7 @@ module Invidious::Videos::Parser
     #  .try &.as_a.try { |t| content_to_comment_html(t, video_id) }
 
     # Prefer the microformat description (video's original language).
-    if description.empty?
+    if description.strip.empty?
       description_html = parse_description(video_secondary_renderer.try &.dig?("attributedDescription"), video_id)
     else
       description_html = parse_content(text_to_parsed_content(description), video_id)
