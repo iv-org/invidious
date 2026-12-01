@@ -1,6 +1,7 @@
 # Mapping of subdomain => YoutubeConnectionPool
 # This is needed as we may need to access arbitrary subdomains of ytimg
 private YTIMG_POOLS = {} of String => YoutubeConnectionPool
+private TLS_CONTEXT = OpenSSL::SSL::Context::Client.new
 
 struct YoutubeConnectionPool
   property! url : URI
@@ -122,7 +123,7 @@ def add_yt_headers(request, no_cookies)
 end
 
 def make_client(url : URI, region = nil, force_resolve : Bool = false, force_youtube_headers : Bool = false, use_http_proxy : Bool = true)
-  client = HTTP::Client.new(url)
+  client = url.scheme == "https" ? HTTP::Client.new(url, tls: TLS_CONTEXT) : HTTP::Client.new(url)
   configure_proxy(client) if CONFIG.http_proxy && use_http_proxy
 
   # Force the usage of a specific configured IP Family
