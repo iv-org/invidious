@@ -61,7 +61,7 @@ class Invidious::Jobs::InstanceListRefreshJob < Invidious::Jobs::BaseJob
       # We directly call the stdlib HTTP::Client here as it allows us to negate the effects
       # of the force_resolve config option. This is needed as api.invidious.io does not support ipv6
       # and as such the following request raises if we were to use force_resolve with the ipv6 value.
-      instance_api_client = HTTP::Client.new(URI.parse("https://api.invidious.io"))
+      instance_api_client = HTTP::Client.new(URI.parse("https://api.invidious.io"), tls: SHARED_TLS_CONTEXT)
 
       # Timeouts
       instance_api_client.connect_timeout = 10.seconds

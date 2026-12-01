@@ -2,6 +2,10 @@
 # This is needed as we may need to access arbitrary subdomains of ytimg
 private YTIMG_POOLS = {} of String => YoutubeConnectionPool
 
+# Shared TLS context reused across HTTP::Client instances to avoid recreating
+# OpenSSL contexts (and reloading system CA certificates) on every client.
+SHARED_TLS_CONTEXT = {% if !flag?(:without_openssl) %} OpenSSL::SSL::Context::Client.new {% else %} nil {% end %}
+
 struct YoutubeConnectionPool
   property! url : URI
   property! capacity : Int32
@@ -122,7 +126,8 @@ def add_yt_headers(request, no_cookies)
 end
 
 def make_client(url : URI, region = nil, force_resolve : Bool = false, force_youtube_headers : Bool = false, use_http_proxy : Bool = true)
-  client = HTTP::Client.new(url)
+  tls = url.scheme.try(&.downcase) == "https" ? SHARED_TLS_CONTEXT : nil
+  client = HTTP::Client.new(url, tls: tls)
   configure_proxy(client) if CONFIG.http_proxy && use_http_proxy
 
   # Force the usage of a specific configured IP Family
