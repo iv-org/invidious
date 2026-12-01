@@ -48,13 +48,6 @@ RUN crystal spec -v --warnings all \
 ARG OPENSSL_VERSION
 COPY --from=openssl-builder /openssl-${OPENSSL_VERSION} /openssl-${OPENSSL_VERSION}
 
-# 2026-11-15:
-#
-# `-no-pie` link flag removed once fixed.
-#
-# Reference:
-# - https://github.com/84codes/crystal-packages/issues/41
-#
 RUN --mount=type=cache,target=/root/.cache/crystal if [[ "${release}" == 1 ]] ; then \
         PKG_CONFIG_PATH=/openssl-${OPENSSL_VERSION} \
         crystal build ./src/invidious.cr \
