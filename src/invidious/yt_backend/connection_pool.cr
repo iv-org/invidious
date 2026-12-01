@@ -104,6 +104,61 @@ struct CompanionConnectionPool
   end
 end
 
+# Registry of pools per SABR target host (googlevideo.com, youtube.com,
+# ytimg.com, ...). A separate pool per host is needed because the /proxy route
+# connects to the arbitrary (validated) host passed in the `__host` parameter.
+private SABR_POOLS = {} of String => SabrConnectionPool
+
+# Connection pool for the SABR streaming proxy (/proxy route).
+#
+# Unlike `YoutubeConnectionPool` this is not tied to a single fixed URL: each
+# instance serves one SABR target host, and a pool is created per host as needed
+# via `get_sabr_pool(host)`. Use that instead of constructing a pool directly.
+struct SabrConnectionPool
+  property! url : URI
+  property! capacity : Int32
+  property! timeout : Float64
+  property pool : DB::Pool(HTTP::Client)
+
+  def initialize(url : URI, @capacity = 5, @timeout = 5.0)
+    @url = url
+    @pool = build_pool()
+  end
+
+  # Yields a checked-out pooled client and returns it to the pool once the block
+  # completes. If the block raises, the connection is closed so a half-streamed
+  # connection can never be reused (DB::Pool removes closed resources on release).
+  #
+  # Contrarily to the request-oriented pools (Youtube/Companion), the block is
+  # *not* re-run on failure: SABR fetches are long-lived segment streams and the
+  # /proxy route handles disconnects/backoff itself. Retrying here would re-run a
+  # half-written `client.exec` against a fresh connection.
+  def client(&)
+    conn = pool.checkout
+    begin
+      yield conn
+    rescue ex
+      conn.close
+      raise ex
+    ensure
+      pool.release(conn)
+    end
+  end
+
+  private def build_pool
+    options = DB::Pool::Options.new(
+      initial_pool_size: 0,
+      max_pool_size: capacity,
+      max_idle_pool_size: capacity,
+      checkout_timeout: timeout
+    )
+
+    DB::Pool(HTTP::Client).new(options) do
+      next make_sabr_client(url)
+    end
+  end
+end
+
 YT_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
 
 def add_yt_headers(request, no_cookies)
@@ -158,6 +213,35 @@ def make_client(url : URI, region = nil, force_resolve : Bool = false, use_http_
   end
 end
 
+# Builds an HTTP client for a SABR target host (googlevideo.com, youtube.com,
+# ytimg.com, ...) with the settings the /proxy route needs: TLS from the URL's
+# scheme, the configured `force_resolve` IP family (defaulting to IPv4), the
+# configured outbound proxy (with HTTP::Client's retry disabled so it can't fall
+# back to a direct connection), generous timeouts, and no transparent
+# Content-Encoding handling — the SABR scheme plugin streams raw bytes / UMP
+# parts incrementally.
+def make_sabr_client(url : URI) : HTTP::Client
+  client = HTTP::Client.new(url)
+
+  if CONFIG.http_proxy
+    configure_proxy(client)
+    # Never let HTTP::Client's retry fall back to a direct connection.
+    client.disable_reconnect
+  end
+
+  # Force the usage of a specific configured IP Family
+  client.family = CONFIG.force_resolve
+  client.family = Socket::Family::INET if client.family == Socket::Family::UNSPEC
+
+  client.connect_timeout = 10.seconds
+  client.read_timeout = 30.seconds
+  # Don't let HTTP::Client advertise/auto-decode a Content-Encoding; we forward
+  # the plugin's identity header and stream raw bytes.
+  client.compress = false
+
+  return client
+end
+
 # Attaches the configured outbound proxy (HTTP CONNECT or SOCKS5) to a client.
 # Only called when an outbound proxy is configured.
 def configure_proxy(client : HTTP::Client) : Nil
@@ -201,6 +285,22 @@ def get_ytimg_pool(subdomain)
     LOGGER.info("ytimg_pool: Creating a new HTTP pool for \"https://#{subdomain}.ytimg.com\"")
     pool = YoutubeConnectionPool.new(URI.parse("https://#{subdomain}.ytimg.com"), capacity: CONFIG.pool_size)
     YTIMG_POOLS[subdomain] = pool
+
+    return pool
+  end
+end
+
+# Fetches a SABR pool for the specified target host (googlevideo.com,
+# youtube.com, ytimg.com, ...).
+#
+# Creates a new one when the specified pool for the host does not exist
+def get_sabr_pool(host : String) : SabrConnectionPool
+  if pool = SABR_POOLS[host]?
+    return pool
+  else
+    LOGGER.info("sabr_pool: Creating a new HTTP pool for \"https://#{host}\"")
+    pool = SabrConnectionPool.new(URI.parse("https://#{host}"), capacity: CONFIG.pool_size)
+    SABR_POOLS[host] = pool
 
     return pool
   end

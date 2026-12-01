@@ -239,43 +239,50 @@ module Invidious::Routes::Proxy
     # scheme plugin can read UMP parts incrementally and abort a fetch
     # mid-stream (backoff / reload / seek).
     streaming = false
-    client = nil
     begin
       redirects = 0
       loop do
-        client = new_upstream_client(target_host)
         redirect_status = nil
         location = nil
 
-        client.exec(request) do |response|
-          # Follow upstream redirects here, so the browser never gets a Google URL
-          # (and every hop goes through the same host checks and egress).
-          if response.status.redirection? && (loc = response.headers["Location"]?)
-            redirect_status = response.status
-            location = loc
-            next
-          end
-
-          env.response.status_code = response.status_code
-
-          CONTENT_HEADERS.each do |header|
-            if value = response.headers[header]?
-              env.response.headers[header] = value
+        # Check out a client from the per-host SABR pool, which enables reusing
+        # connections across requests instead of opening a new one each time. The
+        # pool factory (`make_sabr_client`) already applies the `force_resolve`
+        # IP family, the outbound proxy (if configured), the timeouts and the
+        # `compress` setting for this host.
+        get_sabr_pool(target_host).client do |client|
+          client.exec(request) do |response|
+            # Follow upstream redirects here, so the browser never gets a Google
+            # URL (and every hop goes through the same host checks and egress).
+            if response.status.redirection? && (loc = response.headers["Location"]?)
+              redirect_status = response.status
+              location = loc
+              # Drain the redirect body so the pooled connection is clean for
+              # reuse when we follow the redirect with a fresh client.
+              IO.copy(response.body_io, IO::Memory.new)
+              next
             end
-          end
 
-          # Stream the upstream body through without buffering, so the client's
-          # UmpReader can consume parts as they arrive and so backoff/abort
-          # actually cancels the transfer.
-          # From here on the response headers may have been sent.
-          streaming = true
-          IO.copy(response.body_io, env.response.output)
-          env.response.output.flush
+            env.response.status_code = response.status_code
+
+            CONTENT_HEADERS.each do |header|
+              if value = response.headers[header]?
+                env.response.headers[header] = value
+              end
+            end
+
+            # Stream the upstream body through without buffering, so the client's
+            # UmpReader can consume parts as they arrive and so backoff/abort
+            # actually cancels the transfer.
+            # From here on the response headers may have been sent.
+            streaming = true
+            IO.copy(response.body_io, env.response.output)
+            env.response.output.flush
+          end
         end
 
         break if location.nil? || redirect_status.nil?
 
-        client.close
         redirects += 1
         next_url = target_url.resolve(location)
         next_host = next_url.host
@@ -318,32 +325,10 @@ module Invidious::Routes::Proxy
         env.response.status_code = 502
         "Proxy error"
       end
-    ensure
-      client.try &.close
     end
-  end
-
-  # Client for one upstream request, using the configured IP family and proxy.
-  private def self.new_upstream_client(host : String) : HTTP::Client
-    client = HTTP::Client.new(host, tls: true)
-    # Use the configured IP family (`force_resolve`), defaulting to IPv4 like
-    # make_client does for the rest of the backend.
-    client.family = CONFIG.force_resolve
-    client.family = Socket::Family::INET if client.family == Socket::Family::UNSPEC
-    # Route the googlevideo/youtubei egress through the configured proxy when set
-    # (HTTP CONNECT or SOCKS5, e.g. to bypass a YouTube IP block on the instance's
-    # own address). Uses the same dispatcher as the rest of the codebase.
-    if CONFIG.http_proxy
-      configure_proxy(client)
-      # Never let HTTP::Client's retry fall back to a direct connection
-      client.disable_reconnect
-    end
-    client.connect_timeout = 10.seconds
-    client.read_timeout = 30.seconds
-    # Don't let HTTP::Client advertise its own Accept-Encoding; we forward the
-    # plugin's identity header and stream raw bytes.
-    client.compress = false
-    client
+    # No `ensure client.close` here: the pool owns the connection. On success it
+    # returns the client to the pool for reuse; on an exception raised inside the
+    # block the pool closes the connection so it can't be reused half-streamed.
   end
 
   private def self.build_query_without_proxy_params(params : HTTP::Params) : String?
