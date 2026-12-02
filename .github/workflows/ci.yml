@@ -42,14 +42,14 @@ jobs:
       matrix:
         stable: [true]
         crystal:
-          - 1.14.1
           - 1.15.1
           - 1.16.3
           - 1.17.1
           - 1.18.2
           - 1.19.2
           - 1.20.3
-          - 1.21.0
+          - 1.21.1
+          - 1.22.3
         include:
           - crystal: nightly
             stable: false
@@ -65,7 +65,7 @@ jobs:
         shell: bash
 
       - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1.9.2
+        uses: crystal-lang/install-crystal@v1.10.0
         with:
           crystal: ${{ matrix.crystal }}
 
@@ -84,7 +84,7 @@ jobs:
           fi
 
       - name: Run tests
-        run: crystal spec
+        run: crystal spec -v
 
       - name: Build
         run: crystal build --warnings all --error-on-warnings --stats --time --progress --error-trace src/invidious.cr
@@ -137,16 +137,15 @@ jobs:
 
       - name: Install Crystal
         id: lint_step_install_crystal
-        uses: crystal-lang/install-crystal@v1.9.2
+        uses: crystal-lang/install-crystal@v1.10.0
         with:
-          crystal: 1.20.3
+          crystal: 1.22.3
 
       - name: Cache Shards
         uses: actions/cache@v6
         with:
           path: |
             ./lib
-            ./bin
           key: shards-${{ hashFiles('shard.lock') }}-${{ steps.lint_step_install_crystal.outputs.crystal }}
 
       - name: Install Shards
@@ -164,4 +163,4 @@ jobs:
           fi
 
       - name: Run Ameba linter
-        run: bin/ameba
+        uses: crystal-ameba/github-action@v1
