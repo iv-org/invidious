@@ -363,7 +363,7 @@ def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
         begin
           scheme = URI.parse(normalized_url).scheme
           return text unless scheme.nil? || scheme == "http" || scheme == "https"
-        rescue URI::Error
+        rescue URI::Error | OverflowError
           return text
         end
 
