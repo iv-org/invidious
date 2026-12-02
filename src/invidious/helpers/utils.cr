@@ -345,7 +345,7 @@ end
 def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
   if url = endpoint.dig?("urlEndpoint", "url").try &.as_s
     url = URI.parse(url)
-    displayed_url = text
+    displayed_url = reduce_uri(text)
 
     if url.host == "youtu.be"
       url = "/watch?v=#{url.request_target.lstrip('/')}"
@@ -367,14 +367,14 @@ def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
           return text
         end
 
-        displayed_url = HTML.escape(url)
+        displayed_url = HTML.escape(reduce_uri(url))
       else
         url = url.request_target
-        displayed_url = HTML.escape("youtube.com#{url}")
+        displayed_url = HTML.escape(reduce_uri("youtube.com#{url}"))
       end
     end
 
-    text = %(<a href="#{HTML.escape(url.to_s)}">#{reduce_uri(displayed_url)}</a>)
+    text = %(<a href="#{HTML.escape(url.to_s)}">#{displayed_url}</a>)
   elsif watch_endpoint = endpoint.dig?("watchEndpoint")
     start_time = watch_endpoint["startTimeSeconds"]?.try &.as_i
     link_video_id = watch_endpoint["videoId"].as_s
