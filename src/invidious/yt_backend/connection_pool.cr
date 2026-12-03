@@ -145,8 +145,8 @@ class SabrConnectionPool
   # connection can never be reused. A client that can't reconnect (outbound
   # proxy tunnel) is then dropped by the pool, see `HTTP::Client#closed?`.
   #
-  # With `fresh: true`, a new client outside the pool is used and closed
-  # afterwards: the /proxy route uses it to retry a request that failed on a
+  # With `fresh: true`, a new client is used and closed afterwards, while a pool
+  # slot is held: the /proxy route uses it to retry a request that failed on a
   # reused connection, which may have gone stale while idle.
   #
   # The block is not re-run here on failure: the /proxy route decides whether
@@ -156,11 +156,18 @@ class SabrConnectionPool
     @last_used = Time.utc
     begin
       if fresh
-        conn = make_sabr_client(@url)
+        # Hold a pool slot while the new client runs, so retries stay within the
+        # `capacity` limit too. The slot's own client is not used.
+        slot = pool.checkout
         begin
-          yield conn
+          conn = make_sabr_client(@url)
+          begin
+            yield conn
+          ensure
+            conn.close
+          end
         ensure
-          conn.close
+          pool.release(slot)
         end
       else
         conn = pool.checkout
