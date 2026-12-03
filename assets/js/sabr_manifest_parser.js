@@ -35,6 +35,36 @@
   }
 
   // Workaround: https://github.com/LuanRT/googlevideo/issues/42
+  // Shaka can ask for a stream's segment index again while a creation is still
+  // running (e.g. the audio prefetch and the streaming update), and close the
+  // stream meanwhile. `state` ({ pending, closes }) makes callers share the
+  // creation in progress, and drops an index that completes after a close.
+  function createSegmentIndexOnce(stream, state, create) {
+    if (stream.segmentIndex) return Promise.resolve();
+    if (state.pending && state.pendingCloses === state.closes) return state.pending;
+    var closes = state.closes;
+    var pending = create().then(function (index) {
+      if (closes !== state.closes) {
+        if (index) index.release();
+        return;
+      }
+      stream.segmentIndex = index;
+    });
+    state.pending = pending;
+    state.pendingCloses = closes;
+    var clear = function () { if (state.pending === pending) state.pending = null; };
+    pending.then(clear, clear);
+    return pending;
+  }
+
+  function closeSegmentIndexOf(stream, state) {
+    state.closes++;
+    if (stream.segmentIndex) {
+      stream.segmentIndex.release();
+      stream.segmentIndex = null;
+    }
+  }
+
   function isRejectedAudioFormat(format) {
     return format.xtags === 'CgcKAnZiEgEx';
   }
@@ -181,6 +211,7 @@
       }
     }
 
+    var indexState = { pending: null, pendingCloses: 0, closes: 0 };
     var stream = {
       type: 'audio',
       id: id,
@@ -198,16 +229,12 @@
       roles: roles,
       primary: roles.indexOf('main') !== -1,
       segmentIndex: null,
-      createSegmentIndex: async function () {
-        if (stream.segmentIndex) return;
-        stream.segmentIndex = await createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionVideoFormatId);
+      createSegmentIndex: function () {
+        return createSegmentIndexOnce(stream, indexState, function () {
+          return createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionVideoFormatId);
+        });
       },
-      closeSegmentIndex: function () {
-        if (stream.segmentIndex) {
-          stream.segmentIndex.release();
-          stream.segmentIndex = null;
-        }
-      },
+      closeSegmentIndex: function () { closeSegmentIndexOf(stream, indexState); },
       accessibilityPurpose: null,
       closedCaptions: null,
       drmInfos: [],
@@ -234,6 +261,7 @@
       hdr = 'HLG';
     }
 
+    var indexState = { pending: null, pendingCloses: 0, closes: 0 };
     var stream = {
       type: 'video',
       id: id,
@@ -249,16 +277,12 @@
       hdr: hdr,
       roles: [],
       segmentIndex: null,
-      createSegmentIndex: async function () {
-        if (stream.segmentIndex) return;
-        stream.segmentIndex = await createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionAudioFormatId);
+      createSegmentIndex: function () {
+        return createSegmentIndexOnce(stream, indexState, function () {
+          return createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionAudioFormatId);
+        });
       },
-      closeSegmentIndex: function () {
-        if (stream.segmentIndex) {
-          stream.segmentIndex.release();
-          stream.segmentIndex = null;
-        }
-      },
+      closeSegmentIndex: function () { closeSegmentIndexOf(stream, indexState); },
       accessibilityPurpose: null,
       audioSamplingRate: null,
       channelsCount: null,
