@@ -15,9 +15,10 @@
         var max_results = sentinel.getAttribute('data-max-results') || '';
         var has_more = sentinel.getAttribute('data-has-more') === 'true';
         var is_loading = false;
+        var retry_timer = null;
 
-        function get_url() {
-            var url = '/feed/subscriptions?format=html&page=' + page;
+        function get_url(next_page) {
+            var url = '/feed/subscriptions?format=html&page=' + next_page;
             if (max_results) {
                 url += '&max_results=' + encodeURIComponent(max_results);
             }
@@ -38,25 +39,65 @@
             }
         }
 
+        function init_item_handlers(root) {
+            root.querySelectorAll('[data-onsubmit="return_false"]').forEach(function (el) {
+                el.onsubmit = function () { return false; };
+            });
+            root.querySelectorAll('[data-onclick="mark_watched"]').forEach(function (el) {
+                el.onclick = function () { mark_watched(el); };
+            });
+            root.querySelectorAll('[data-onclick="mark_unwatched"]').forEach(function (el) {
+                el.onclick = function () { mark_unwatched(el); };
+            });
+        }
+
+        function rearm_observer() {
+            if (!has_more) {
+                return;
+            }
+            observer.unobserve(sentinel);
+            observer.observe(sentinel);
+        }
+
+        function handle_error() {
+            show_error('Could not load more subscriptions.');
+            is_loading = false;
+            if (loading) loading.hidden = true;
+
+            if (has_more && retry_timer === null) {
+                retry_timer = setTimeout(function () {
+                    retry_timer = null;
+                    rearm_observer();
+                }, 5000);
+            }
+        }
+
         function load_more() {
             if (is_loading || !has_more) {
                 return;
+            }
+
+            if (retry_timer !== null) {
+                clearTimeout(retry_timer);
+                retry_timer = null;
             }
 
             is_loading = true;
             hide_error();
             if (loading) loading.hidden = false;
 
-            page += 1;
+            var next_page = page + 1;
 
-            helpers.xhr('GET', get_url(), {}, {
+            helpers.xhr('GET', get_url(next_page), {}, {
                 on200: function (response) {
                     var content_html = response ? response.contentHtml : null;
 
                     if (content_html && content_html !== '') {
                         items.insertAdjacentHTML('beforeend', content_html);
+                        init_item_handlers(items);
                     }
 
+                    page = next_page;
                     has_more = response && response.hasMore === true;
 
                     if (!has_more) {
@@ -66,31 +107,11 @@
 
                     is_loading = false;
                     if (loading) loading.hidden = true;
+                    rearm_observer();
                 },
-                onNon200: function () {
-                    show_error('Could not load more subscriptions.');
-                    has_more = false;
-                    observer.disconnect();
-                    sentinel.hidden = true;
-                    is_loading = false;
-                    if (loading) loading.hidden = true;
-                },
-                onError: function () {
-                    show_error('Could not load more subscriptions.');
-                    has_more = false;
-                    observer.disconnect();
-                    sentinel.hidden = true;
-                    is_loading = false;
-                    if (loading) loading.hidden = true;
-                },
-                onTimeout: function () {
-                    show_error('Could not load more subscriptions.');
-                    has_more = false;
-                    observer.disconnect();
-                    sentinel.hidden = true;
-                    is_loading = false;
-                    if (loading) loading.hidden = true;
-                }
+                onNon200: handle_error,
+                onError: handle_error,
+                onTimeout: handle_error
             });
         }
 
