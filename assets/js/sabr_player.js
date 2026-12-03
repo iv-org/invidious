@@ -55,6 +55,9 @@ var SABRPlayer = (function () {
   var PLAYER_CLIENT = 'VISIONOS';
   function playerClient() { return window.SABR_PLAYER_CLIENT || PLAYER_CLIENT; }
 
+  // Longest wait for the InnerTube session (and player script) at startup
+  var SESSION_TIMEOUT_MS = 30000;
+
   // State
   var player = null;
   var ui = null;
@@ -239,13 +242,32 @@ var SABRPlayer = (function () {
         console.warn('[SABRPlayer]', 'Platform.shim not available, URL deciphering may fail');
       }
 
-      innertube = await Innertube.create({
-        fetch: SABRHelpers.fetchWithProxy,
-        retrieve_player: true,
-        // A locally generated visitorData is rejected on the VISIONOS client
-        // ("Sign in to confirm you're not a bot"); fetch a real session instead.
-        generate_session_locally: false
-      });
+      // A stalled session or player script request would leave the player loading
+      // forever: abort what's still running (including reading a response body)
+      // after SESSION_TIMEOUT_MS. Later InnerTube requests aren't affected.
+      var sessionAbort = new AbortController();
+      var creating = true;
+      var sessionTimer = setTimeout(function () {
+        sessionAbort.abort(new Error('Timed out creating the InnerTube session'));
+      }, SESSION_TIMEOUT_MS);
+      try {
+        innertube = await Innertube.create({
+          fetch: function (input, init) {
+            if (!creating) return SABRHelpers.fetchWithProxy(input, init);
+            var signal = sessionAbort.signal;
+            var own = (init && init.signal) || (input instanceof Request ? input.signal : null);
+            if (own && typeof AbortSignal.any === 'function') signal = AbortSignal.any([own, signal]);
+            return SABRHelpers.fetchWithProxy(input, Object.assign({}, init, { signal: signal }));
+          },
+          retrieve_player: true,
+          // A locally generated visitorData is rejected on the VISIONOS client
+          // ("Sign in to confirm you're not a bot"); fetch a real session instead.
+          generate_session_locally: false
+        });
+      } finally {
+        creating = false;
+        clearTimeout(sessionTimer);
+      }
 
       // The WEB client (Onesie path) needs BotGuard and the redirector URL; warm both
       // up so they're ready by the time the player response arrives. The default
