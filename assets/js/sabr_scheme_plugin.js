@@ -387,11 +387,13 @@
             }
             case UMPPartId.NEXT_REQUEST_POLICY: {
               var nextRequestPolicy = decodePart(data, NextRequestPolicy);
+              // Keep the last usable policy (and cookie) when this one doesn't decode
+              if (!nextRequestPolicy) break;
               shouldRetry = true;
               shouldRetryDueToNextRequestPolicy = true;
               currentState.sabrStreamState.nextRequestPolicy = nextRequestPolicy;
-              currentState.abrRequest.streamerContext.playbackCookie = nextRequestPolicy?.playbackCookie;
-              currentState.abrRequest.streamerContext.backoffTimeMs = nextRequestPolicy?.backoffTimeMs;
+              currentState.abrRequest.streamerContext.playbackCookie = nextRequestPolicy.playbackCookie;
+              currentState.abrRequest.streamerContext.backoffTimeMs = nextRequestPolicy.backoffTimeMs;
               break;
             }
             case UMPPartId.FORMAT_INITIALIZATION_METADATA: {
