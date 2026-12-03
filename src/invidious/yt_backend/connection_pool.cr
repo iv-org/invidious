@@ -130,7 +130,16 @@ class SabrConnectionPool
   getter in_use = 0
   getter last_used : Time = Time.utc
 
+  # One entry per running request, at most `capacity`. The limit is kept here
+  # rather than by `DB::Pool`, which doesn't wake a waiting request when a
+  # closed client is released, and must open a client to hold a slot.
+  @slots : Channel(Nil)
+  @timeout : Time::Span
+
   def initialize(@url : URI, capacity : Int32 = 5, timeout : Float64 = 5.0)
+    @slots = Channel(Nil).new(capacity)
+    @timeout = timeout.seconds
+    # Never waits: at most `capacity` requests hold a slot
     options = DB::Pool::Options.new(
       initial_pool_size: 0,
       max_pool_size: capacity,
@@ -145,9 +154,9 @@ class SabrConnectionPool
   # connection can never be reused. A client that can't reconnect (outbound
   # proxy tunnel) is then dropped by the pool, see `HTTP::Client#closed?`.
   #
-  # With `fresh: true`, a new client is used and closed afterwards, while a pool
-  # slot is held: the /proxy route uses it to retry a request that failed on a
-  # reused connection, which may have gone stale while idle.
+  # With `fresh: true`, a new client is used and closed afterwards, within the
+  # same `capacity` limit: the /proxy route uses it to retry a request that
+  # failed on a reused connection, which may have gone stale while idle.
   #
   # The block is not re-run here on failure: the /proxy route decides whether
   # a retry is safe (nothing streamed to the browser yet).
@@ -155,34 +164,44 @@ class SabrConnectionPool
     @in_use += 1
     @last_used = Time.utc
     begin
-      if fresh
-        # Hold a pool slot while the new client runs, so retries stay within the
-        # `capacity` limit too. The slot's own client is not used.
-        slot = pool.checkout
-        begin
+      acquire_slot
+      begin
+        if fresh
           conn = make_sabr_client(@url)
           begin
             yield conn
           ensure
             conn.close
           end
-        ensure
-          pool.release(slot)
+        else
+          conn = pool.checkout
+          begin
+            yield conn
+          rescue ex
+            conn.close
+            raise ex
+          ensure
+            pool.release(conn)
+          end
         end
-      else
-        conn = pool.checkout
-        begin
-          yield conn
-        rescue ex
-          conn.close
-          raise ex
-        ensure
-          pool.release(conn)
-        end
+      ensure
+        release_slot
       end
     ensure
       @in_use -= 1
     end
+  end
+
+  private def acquire_slot : Nil
+    select
+    when @slots.send(nil)
+    when timeout(@timeout)
+      raise DB::PoolTimeout.new("No free connection to #{@url.host} after #{@timeout.total_seconds}s")
+    end
+  end
+
+  private def release_slot : Nil
+    @slots.receive
   end
 
   def close : Nil
