@@ -286,8 +286,14 @@ module Invidious::Routes::Proxy
                 # actually cancels the transfer.
                 # From here on the response headers may have been sent.
                 streaming = true
-                IO.copy(response.body_io, env.response.output)
-                env.response.output.flush
+                # Flush after each chunk, before waiting for more: IO.copy only
+                # flushes at the end, so a chunk followed by a pause upstream (a
+                # live segment, a MEDIA_END part) would wait in our buffer.
+                buffer = Bytes.new(16 * 1024)
+                while (read = response.body_io.read(buffer)) > 0
+                  env.response.output.write(buffer[0, read])
+                  env.response.output.flush
+                end
               end
             end
             break
