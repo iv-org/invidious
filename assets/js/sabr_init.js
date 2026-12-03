@@ -77,6 +77,18 @@
                 p.textContent = line;
                 errorDiv.appendChild(p);
             });
+            // sabr_player.js didn't load: offer the DASH player like it does, when
+            // DASH can play the video
+            if (container.dataset.dashAvailable !== 'false') {
+                var url = new URL(window.location.href);
+                url.searchParams.set('quality', 'dash');
+                var linkP = document.createElement('p');
+                var link = document.createElement('a');
+                link.href = url.pathname + url.search + url.hash;
+                link.textContent = container.dataset.i18nTryDash || 'Try DASH player instead';
+                linkP.appendChild(link);
+                errorDiv.appendChild(linkP);
+            }
         }
         container.textContent = '';
         container.appendChild(errorDiv);
