@@ -200,6 +200,13 @@ struct Video
     info["transientPlayerFailure"]?.try(&.as_bool?) || false
   end
 
+  # Whether the record can be kept in the cache: not when the video can't be
+  # played (the error is often temporary, e.g. LOGIN_REQUIRED), nor when the
+  # player request failed.
+  def cacheable? : Bool
+    !self.error_only? && !self.transient? && self.unplayable_reason.nil?
+  end
+
   # The reason why the video can't be played, or `nil` if it is playable or an
   # upcoming premiere/livestream (whose metadata and countdown are displayed).
   def unplayable_reason : String?
@@ -360,9 +367,10 @@ def get_video(id, refresh = true, region = nil, force_refresh = false)
        video.schema_version != Video::SCHEMA_VERSION # cache control
       begin
         video = fetch_video(id, region)
-        # Don't keep a minimal error record (often a transient block from
-        # YouTube) for the whole cache duration: retry on the next request.
-        if video.error_only? || video.transient?
+        # Don't keep an error record (often a transient block from YouTube,
+        # like LOGIN_REQUIRED) for the whole cache duration: retry on the next
+        # request.
+        if !video.cacheable?
           Invidious::Database::Videos.delete(id)
         else
           Invidious::Database::Videos.update(video)
@@ -374,7 +382,7 @@ def get_video(id, refresh = true, region = nil, force_refresh = false)
     end
   else
     video = fetch_video(id, region)
-    Invidious::Database::Videos.insert(video) if !region && !video.error_only? && !video.transient?
+    Invidious::Database::Videos.insert(video) if !region && video.cacheable?
   end
 
   return video
