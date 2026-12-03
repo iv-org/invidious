@@ -150,6 +150,11 @@
             // LOAD_INTERRUPTED: a newer load replaced this one, it isn't a failure
             if (error && window.shaka && error.code === shaka.util.Error.Code.LOAD_INTERRUPTED) return;
             console.error('[SABR]', 'Failed to load video:', error);
+            // Release the failed player first: it would otherwise keep its keyboard
+            // shortcuts (space and arrows wouldn't scroll the page anymore)
+            if (window.SABRPlayer && SABRPlayer.dispose) {
+                try { await SABRPlayer.dispose(); } catch (e) { console.warn('[SABR]', 'Failed to dispose of the player:', e); }
+            }
             showError(container, error && error.message);
         }
     }
