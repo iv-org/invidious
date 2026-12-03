@@ -1713,7 +1713,9 @@ var SABRPlayer = (function () {
       // Without MediaSource, Shaka plays HLS with the browser's own player, giving it
       // the YouTube URL: the request filter that routes requests through this
       // instance doesn't apply there, so the browser would contact YouTube itself.
-      if (isLive && !window.MediaSource && !window.ManagedMediaSource) {
+      // Same check as Shaka's (device/abstract_device.js supportsMediaSource).
+      var mediaSourceClass = window.ManagedMediaSource || window.MediaSource;
+      if (isLive && (!mediaSourceClass || typeof mediaSourceClass.isTypeSupported !== 'function')) {
         throw new Error('This browser can only play live streams by loading them directly from YouTube.');
       }
       liveManifest = isLive ? { uri: manifestUri, mimeType: manifestMimeType } : null;
