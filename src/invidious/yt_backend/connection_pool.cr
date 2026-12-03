@@ -324,6 +324,11 @@ end
 # Pools unused for this long are closed and removed, see `prune_sabr_pools`.
 SABR_POOL_MAX_UNUSED = 10.minutes
 
+# Most pools kept at once: /proxy accepts any subdomain of the allowed domains,
+# so without a limit, requests to many made-up hosts would add pools faster than
+# `prune_sabr_pools` removes them. See `evict_sabr_pool`.
+SABR_POOLS_MAX = 256
+
 private SABR_POOLS_LAST_PRUNE = [Time.utc]
 
 # Fetches a SABR pool for the specified target host (googlevideo.com,
@@ -336,6 +341,7 @@ def get_sabr_pool(host : String) : SabrConnectionPool
   if pool = SABR_POOLS[host]?
     return pool
   else
+    evict_sabr_pool if SABR_POOLS.size >= SABR_POOLS_MAX
     LOGGER.debug("sabr_pool: Creating a new HTTP pool for \"https://#{host}\"")
     pool = SabrConnectionPool.new(URI.parse("https://#{host}"), capacity: CONFIG.pool_size)
     SABR_POOLS[host] = pool
@@ -360,4 +366,17 @@ private def prune_sabr_pools : Nil
     pool.close
     LOGGER.debug("sabr_pool: Closed the unused HTTP pool for \"https://#{host}\"")
   end
+end
+
+# Closes and removes the least recently used pool that no request is using, to
+# make room for a new one. When every pool is in use, none is removed: the
+# registry then goes over `SABR_POOLS_MAX` until requests end.
+private def evict_sabr_pool : Nil
+  idle = SABR_POOLS.select { |_, pool| pool.in_use == 0 }
+  return if idle.empty?
+  host, pool = idle.min_by { |_, pool| pool.last_used }
+  # Removed before closing, like in `prune_sabr_pools`
+  SABR_POOLS.delete(host)
+  pool.close
+  LOGGER.debug("sabr_pool: Closed the least recently used HTTP pool for \"https://#{host}\"")
 end
