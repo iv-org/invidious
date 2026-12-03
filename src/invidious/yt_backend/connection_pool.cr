@@ -363,7 +363,14 @@ def get_sabr_pool(host : String) : SabrConnectionPool
   if pool = SABR_POOLS[host]?
     return pool
   else
-    evict_sabr_pool if SABR_POOLS.size >= SABR_POOLS_MAX
+    if SABR_POOLS.size >= SABR_POOLS_MAX
+      evict_sabr_pool
+      # Closing the evicted pool can yield: another request may have added a
+      # pool for this host meanwhile. No yield from here to the insertion.
+      if pool = SABR_POOLS[host]?
+        return pool
+      end
+    end
     LOGGER.debug("sabr_pool: Creating a new HTTP pool for \"https://#{host}\"")
     pool = SabrConnectionPool.new(URI.parse("https://#{host}"), capacity: CONFIG.pool_size)
     SABR_POOLS[host] = pool
