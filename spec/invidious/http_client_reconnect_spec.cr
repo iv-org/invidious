@@ -1,4 +1,5 @@
 require "http"
+require "pg"
 require "socket"
 require "spectator"
 require "../../src/invidious/helpers/crystal_class_overrides"
@@ -18,7 +19,7 @@ Spectator.describe HTTP::Client do
       client = HTTP::Client.new("127.0.0.1", server.local_address.port)
       client.disable_reconnect
 
-      expect { client.get("/") }.to raise_error(Exception, /cannot be reconnected/)
+      expect { client.get("/") }.to raise_error(IO::Error, /cannot be reconnected/)
       Fiber.yield
       expect(accepted).to eq(0)
     ensure
