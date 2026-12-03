@@ -114,48 +114,72 @@ private SABR_POOLS = {} of String => SabrConnectionPool
 # Unlike `YoutubeConnectionPool` this is not tied to a single fixed URL: each
 # instance serves one SABR target host, and a pool is created per host as needed
 # via `get_sabr_pool(host)`. Use that instead of constructing a pool directly.
-struct SabrConnectionPool
-  property! url : URI
-  property! capacity : Int32
-  property! timeout : Float64
-  property pool : DB::Pool(HTTP::Client)
+#
+# At most `capacity` (`pool_size`) requests to one host run at the same time;
+# more wait up to `timeout` seconds for a free connection, then fail.
+class SabrConnectionPool
+  # Idle connections kept per host. There are many googlevideo hosts
+  # (rrN---sn-xxxx.googlevideo.com), so don't keep up to `capacity` idle
+  # connections open for each of them.
+  MAX_IDLE = 4
 
-  def initialize(url : URI, @capacity = 5, @timeout = 5.0)
-    @url = url
-    @pool = build_pool()
+  getter url : URI
+  getter pool : DB::Pool(HTTP::Client)
+  # Requests running (or waiting for a connection), and when one last started:
+  # `prune_sabr_pools` only drops a pool that is unused.
+  getter in_use = 0
+  getter last_used : Time = Time.utc
+
+  def initialize(@url : URI, capacity : Int32 = 5, timeout : Float64 = 5.0)
+    options = DB::Pool::Options.new(
+      initial_pool_size: 0,
+      max_pool_size: capacity,
+      max_idle_pool_size: Math.min(capacity, MAX_IDLE),
+      checkout_timeout: timeout
+    )
+    @pool = DB::Pool(HTTP::Client).new(options) { make_sabr_client(@url) }
   end
 
   # Yields a checked-out pooled client and returns it to the pool once the block
   # completes. If the block raises, the connection is closed so a half-streamed
-  # connection can never be reused (DB::Pool removes closed resources on release).
+  # connection can never be reused. A client that can't reconnect (outbound
+  # proxy tunnel) is then dropped by the pool, see `HTTP::Client#closed?`.
   #
-  # Contrarily to the request-oriented pools (Youtube/Companion), the block is
-  # *not* re-run on failure: SABR fetches are long-lived segment streams and the
-  # /proxy route handles disconnects/backoff itself. Retrying here would re-run a
-  # half-written `client.exec` against a fresh connection.
-  def client(&)
-    conn = pool.checkout
+  # With `fresh: true`, a new client outside the pool is used and closed
+  # afterwards: the /proxy route uses it to retry a request that failed on a
+  # reused connection, which may have gone stale while idle.
+  #
+  # The block is not re-run here on failure: the /proxy route decides whether
+  # a retry is safe (nothing streamed to the browser yet).
+  def client(fresh : Bool = false, &)
+    @in_use += 1
+    @last_used = Time.utc
     begin
-      yield conn
-    rescue ex
-      conn.close
-      raise ex
+      if fresh
+        conn = make_sabr_client(@url)
+        begin
+          yield conn
+        ensure
+          conn.close
+        end
+      else
+        conn = pool.checkout
+        begin
+          yield conn
+        rescue ex
+          conn.close
+          raise ex
+        ensure
+          pool.release(conn)
+        end
+      end
     ensure
-      pool.release(conn)
+      @in_use -= 1
     end
   end
 
-  private def build_pool
-    options = DB::Pool::Options.new(
-      initial_pool_size: 0,
-      max_pool_size: capacity,
-      max_idle_pool_size: capacity,
-      checkout_timeout: timeout
-    )
-
-    DB::Pool(HTTP::Client).new(options) do
-      next make_sabr_client(url)
-    end
+  def close : Nil
+    pool.close
   end
 end
 
@@ -290,18 +314,43 @@ def get_ytimg_pool(subdomain)
   end
 end
 
+# Pools unused for this long are closed and removed, see `prune_sabr_pools`.
+SABR_POOL_MAX_UNUSED = 10.minutes
+
+private SABR_POOLS_LAST_PRUNE = [Time.utc]
+
 # Fetches a SABR pool for the specified target host (googlevideo.com,
 # youtube.com, ytimg.com, ...).
 #
 # Creates a new one when the specified pool for the host does not exist
 def get_sabr_pool(host : String) : SabrConnectionPool
+  prune_sabr_pools
+
   if pool = SABR_POOLS[host]?
     return pool
   else
-    LOGGER.info("sabr_pool: Creating a new HTTP pool for \"https://#{host}\"")
+    LOGGER.debug("sabr_pool: Creating a new HTTP pool for \"https://#{host}\"")
     pool = SabrConnectionPool.new(URI.parse("https://#{host}"), capacity: CONFIG.pool_size)
     SABR_POOLS[host] = pool
 
     return pool
+  end
+end
+
+# Closes and removes the pools that have not been used for a while: the
+# googlevideo host of a video changes, so without this the registry (and the
+# idle connections of each pool) would only grow. Runs at most once a minute.
+private def prune_sabr_pools : Nil
+  now = Time.utc
+  return if now - SABR_POOLS_LAST_PRUNE[0] < 1.minute
+  SABR_POOLS_LAST_PRUNE[0] = now
+
+  unused = SABR_POOLS.select { |_, pool| pool.in_use == 0 && now - pool.last_used > SABR_POOL_MAX_UNUSED }
+  unused.each do |host, pool|
+    # Removed before closing: closing can yield to another fiber, which must
+    # then create a new pool instead of getting this one.
+    SABR_POOLS.delete(host)
+    pool.close
+    LOGGER.debug("sabr_pool: Closed the unused HTTP pool for \"https://#{host}\"")
   end
 end

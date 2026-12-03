@@ -39,11 +39,18 @@ class HTTP::Client
     @reconnect = false
   end
 
+  # True once a client that can't reconnect has lost its connection: it can
+  # never be used again. DB::Pool drops resources that answer `closed?` on
+  # release, instead of handing them out again.
+  def closed? : Bool
+    @io.nil? && !@reconnect
+  end
+
   private def io
     io = @io
     return io if io
     unless @reconnect
-      raise "This HTTP::Client cannot be reconnected"
+      raise IO::Error.new("This HTTP::Client cannot be reconnected")
     end
 
     hostname = @host.starts_with?('[') && @host.ends_with?(']') ? @host[1..-2] : @host

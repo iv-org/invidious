@@ -249,35 +249,56 @@ module Invidious::Routes::Proxy
         # connections across requests instead of opening a new one each time. The
         # pool factory (`make_sabr_client`) already applies the `force_resolve`
         # IP family, the outbound proxy (if configured), the timeouts and the
-        # `compress` setting for this host.
-        get_sabr_pool(target_host).client do |client|
-          client.exec(request) do |response|
-            # Follow upstream redirects here, so the browser never gets a Google
-            # URL (and every hop goes through the same host checks and egress).
-            if response.status.redirection? && (loc = response.headers["Location"]?)
-              redirect_status = response.status
-              location = loc
-              # Drain the redirect body so the pooled connection is clean for
-              # reuse when we follow the redirect with a fresh client.
-              IO.copy(response.body_io, IO::Memory.new)
-              next
-            end
+        # `compress` setting for this host. The pool owns the connection: it
+        # returns it for reuse on success, and closes it if the block raises.
+        #
+        # A reused connection may have been closed by the upstream while idle.
+        # HTTP::Client doesn't retry a POST with a body (SABR requests), nor
+        # anything through an outbound proxy (it can't reconnect), so retry once
+        # on a new connection, as long as nothing was sent to the browser yet.
+        # Timeouts aren't retried: they wouldn't be faster the second time.
+        fresh = false
+        loop do
+          begin
+            get_sabr_pool(target_host).client(fresh: fresh) do |client|
+              client.exec(request) do |response|
+                # Follow upstream redirects here, so the browser never gets a Google
+                # URL (and every hop goes through the same host checks and egress).
+                if response.status.redirection? && (loc = response.headers["Location"]?)
+                  redirect_status = response.status
+                  location = loc
+                  # Drain the redirect body so the pooled connection is clean for
+                  # reuse when we follow the redirect with a fresh client.
+                  response.body_io.skip_to_end
+                  next
+                end
 
-            env.response.status_code = response.status_code
+                env.response.status_code = response.status_code
 
-            CONTENT_HEADERS.each do |header|
-              if value = response.headers[header]?
-                env.response.headers[header] = value
+                CONTENT_HEADERS.each do |header|
+                  if value = response.headers[header]?
+                    env.response.headers[header] = value
+                  end
+                end
+
+                # Stream the upstream body through without buffering, so the client's
+                # UmpReader can consume parts as they arrive and so backoff/abort
+                # actually cancels the transfer.
+                # From here on the response headers may have been sent.
+                streaming = true
+                IO.copy(response.body_io, env.response.output)
+                env.response.output.flush
               end
             end
-
-            # Stream the upstream body through without buffering, so the client's
-            # UmpReader can consume parts as they arrive and so backoff/abort
-            # actually cancels the transfer.
-            # From here on the response headers may have been sent.
-            streaming = true
-            IO.copy(response.body_io, env.response.output)
-            env.response.output.flush
+            break
+          rescue ex : IO::Error | OpenSSL::SSL::Error
+            raise ex if streaming || fresh || ex.is_a?(IO::TimeoutError)
+            LOGGER.debug("Proxy: request to #{target_host} failed on a reused connection, retrying: #{ex.message}")
+            fresh = true
+            # The body of the failed request was read: send a new request
+            headers = request.headers.dup
+            headers.delete("Host")
+            request = HTTP::Request.new(request.method, request.resource, headers, request_body)
           end
         end
 
@@ -326,9 +347,6 @@ module Invidious::Routes::Proxy
         "Proxy error"
       end
     end
-    # No `ensure client.close` here: the pool owns the connection. On success it
-    # returns the client to the pool for reuse; on an exception raised inside the
-    # block the pool closes the connection so it can't be reused half-streamed.
   end
 
   private def self.build_query_without_proxy_params(params : HTTP::Params) : String?

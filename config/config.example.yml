@@ -222,6 +222,12 @@ https_only: false
 ## Size of the HTTP pool used to connect to youtube. Each
 ## domain ('youtube.com', 'ytimg.com', ...) has its own pool.
 ##
+## The SABR player's proxy (/proxy) also has one pool per
+## host (googlevideo.com servers, youtube.com, ...). It is the
+## maximum number of requests to one host running at the same
+## time: more wait up to 5 seconds, then fail. Raise it on a
+## large instance if the logs show pool timeouts.
+##
 ## Accepted values: a positive integer
 ## Default: 100
 ##

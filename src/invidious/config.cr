@@ -172,7 +172,8 @@ class Config
   property host_binding : String = "0.0.0.0"
   # Path and permissions to make Invidious listen on a UNIX socket instead of a TCP port
   property socket_binding : SocketBindingConfig? = nil
-  # Pool size for HTTP requests to youtube.com and ytimg.com (each domain has a separate pool of `pool_size`)
+  # Pool size for HTTP requests to youtube.com and ytimg.com (each domain has a separate pool of `pool_size`).
+  # Also the maximum number of concurrent requests to one host through the SABR proxy (/proxy).
   property pool_size : Int32 = 100
   # HTTP Proxy configuration
   property http_proxy : HTTPProxyConfig? = nil
