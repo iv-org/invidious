@@ -174,7 +174,13 @@
       body: prepared.body,
       signal: timeoutSignal(REQUEST_TIMEOUT_MS)
     });
-    if (!resp.ok || !resp.body) throw new Error('Onesie request failed with HTTP status ' + resp.status);
+    if (!resp.ok || !resp.body) {
+      // Free the connection before the caller falls back
+      if (resp.body) {
+        try { await resp.body.cancel(); } catch (e) {}
+      }
+      throw new Error('Onesie request failed with HTTP status ' + resp.status);
+    }
     // Parse the UMP stream, keeping the ONESIE_DATA that follows the player-response header.
     var lastHeader = null;
     var header = null;
