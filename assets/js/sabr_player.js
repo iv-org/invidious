@@ -1364,7 +1364,10 @@ var SABRPlayer = (function () {
       }
       if (videoElement) {
         reloadOptions.loop = videoElement.loop;
-        reloadOptions.speed = videoElement.playbackRate;
+        // Shaka sets the element's rate to 0 while buffering: read the rate it
+        // restores afterwards, and keep the previous speed if it has none
+        var rate = player && typeof player.getPlaybackRate === 'function' ? player.getPlaybackRate() : videoElement.playbackRate;
+        if (rate > 0) reloadOptions.speed = rate;
       }
       if (currentVideoId && loadFn) {
         loadFn(currentVideoId, shakaContainer, reloadOptions).catch(function (e) {
