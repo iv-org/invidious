@@ -239,6 +239,9 @@ module Invidious::Routes::Proxy
     # scheme plugin can read UMP parts incrementally and abort a fetch
     # mid-stream (backoff / reload / seek).
     streaming = false
+    # Whether a byte of the body was written: before that, the status and the
+    # headers can still be replaced by an error
+    committed = false
     begin
       redirects = 0
       loop do
@@ -288,13 +291,14 @@ module Invidious::Routes::Proxy
                 # Stream the upstream body through without buffering, so the client's
                 # UmpReader can consume parts as they arrive and so backoff/abort
                 # actually cancels the transfer.
-                # From here on the response headers may have been sent.
+                # From here on the upstream answered: a failure isn't retried.
                 streaming = true
                 # Flush after each chunk, before waiting for more: IO.copy only
                 # flushes at the end, so a chunk followed by a pause upstream (a
                 # live segment, a MEDIA_END part) would wait in our buffer.
                 buffer = Bytes.new(16 * 1024)
                 while (read = response.body_io.read(buffer)) > 0
+                  committed = true
                   env.response.output.write(buffer[0, read])
                   env.response.output.flush
                 end
@@ -342,7 +346,7 @@ module Invidious::Routes::Proxy
       end
       nil
     rescue ex
-      if streaming
+      if committed
         # The status and headers may already be sent: the status can't be
         # changed and no error body can be written anymore. Either the client
         # disconnected mid-stream (seek / quality change / abort, which is
@@ -353,6 +357,8 @@ module Invidious::Routes::Proxy
         nil
       else
         LOGGER.warn("Proxy: request to #{target_host} failed: #{ex.message}")
+        # Drop the upstream headers copied before the body failed
+        CONTENT_HEADERS.each { |header| env.response.headers.delete(header) }
         env.response.status_code = 502
         "Proxy error"
       end
