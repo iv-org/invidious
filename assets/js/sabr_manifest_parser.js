@@ -496,13 +496,6 @@
     var audioStreams = [];
     var videoStreams = [];
 
-    var hasDrcAudio = false;
-    var hasVoiceBoostAudio = false;
-    for (var i = 0; i < manifestData.formats.length; i++) {
-      if (manifestData.formats[i].isDrc) hasDrcAudio = true;
-      if (manifestData.formats[i].isVoiceBoost) hasVoiceBoostAudio = true;
-    }
-
     // Formats without a codecs parameter can't be played (or described to shaka), and
     // formats without init/index ranges (e.g. OTF) can't build a segment index.
     var formats = manifestData.formats.filter(function (format) {
@@ -510,6 +503,16 @@
     });
     if (!formats.some(function (f) { return f.mimeType.indexOf('audio/') === 0; })) {
       throw new Error('No playable SABR format (no audio format with init/index ranges)');
+    }
+
+    // Label the tracks Original / Stable Volume / Voice Boost only when an enhanced
+    // track can actually be chosen, i.e. one that is kept above and below.
+    var hasDrcAudio = false;
+    var hasVoiceBoostAudio = false;
+    for (var i = 0; i < formats.length; i++) {
+      if (formats[i].mimeType.indexOf('audio/') !== 0 || isRejectedAudioFormat(formats[i])) continue;
+      if (formats[i].isDrc) hasDrcAudio = true;
+      if (formats[i].isVoiceBoost) hasVoiceBoostAudio = true;
     }
 
     // Companion formats sent with each stream's SABR requests until shaka has an
