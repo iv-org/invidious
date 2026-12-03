@@ -215,6 +215,8 @@
 /* Error display */
 .sabr-error-display {
     position: absolute;
+    /* Above Shaka's controls (z-index 1 and 2), so the DASH link can be clicked */
+    z-index: 3;
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
