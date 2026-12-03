@@ -81,6 +81,15 @@
     for (var i = 0; i < this._dataView.byteLength; i++) {
       value = (256 * value) + this._dataView.getUint8(i);
     }
+    // Above 2^53 - 1 the value can't be represented exactly (it may be rounded
+    // down to a valid-looking one), whatever the encoding length
+    if (value > Number.MAX_SAFE_INTEGER) {
+      throw new ShakaError(
+        ShakaError.Severity.CRITICAL,
+        ShakaError.Category.MEDIA,
+        ShakaError.Code.JS_INTEGER_OVERFLOW
+      );
+    }
     return value;
   };
   EbmlElement.prototype.getFloat = function () {
