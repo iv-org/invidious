@@ -25,9 +25,8 @@ module Invidious::Routes::API::Manifest
       haltf env, status_code: 403
     end
 
-    # Without Invidious companion the video has no stream (only the SABR player
-    # can play it): don't return an empty manifest
-    haltf env, status_code: 403 if video.no_backend_streams?
+    # An unplayable video (kept as an error-only record) has no stream
+    haltf env, status_code: 403 if video.unplayable_reason
 
     if dashmpd = video.dash_manifest_url
       response = YT_POOL.client &.get(URI.parse(dashmpd).request_target)
@@ -46,6 +45,10 @@ module Invidious::Routes::API::Manifest
 
       return manifest
     end
+
+    # Without Invidious companion the video has no stream (only the SABR player
+    # can play it): don't return an empty manifest
+    haltf env, status_code: 403 if video.no_backend_streams?
 
     # Ditto, only proxify URLs if `local=true` is used
     if local
