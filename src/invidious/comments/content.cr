@@ -1,10 +1,11 @@
 def strip_url_trailing_punctuation(url : String) : String
   open_parens = url.count('(')
   close_parens = url.count(')')
-  end_index = url.size
+  chars = url.chars
+  end_index = chars.size
 
   while end_index > 0
-    case url[end_index - 1]
+    case chars[end_index - 1]
     when '.', ',', ':', ';', '!', '?', '\'', '"', '*', '~'
       end_index -= 1
     when ')'
