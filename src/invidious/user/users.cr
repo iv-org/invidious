@@ -27,6 +27,7 @@ module Invidious::User::Users
   def get_subscription_feed(user, max_results = 40, page = 1)
     limit = max_results.clamp(0, MAX_ITEMS_PER_PAGE)
     offset = (page - 1) * limit
+    has_more_notifications = false
 
     notifications = Invidious::Database::Users.select_notifications(user)
     view_name = "subscriptions_#{sha256(user.email)}"
@@ -49,6 +50,7 @@ module Invidious::User::Users
         notifications.sort_by!(&.author).reverse!
       end
 
+      has_more_notifications = notifications.size > offset + limit
       notifications = notifications[offset, limit]? || [] of ChannelVideo
     else
       if user.preferences.latest_only
@@ -98,6 +100,6 @@ module Invidious::User::Users
       videos = videos - notifications
     end
 
-    return videos, notifications
+    return videos, notifications, has_more_notifications
   end
 end

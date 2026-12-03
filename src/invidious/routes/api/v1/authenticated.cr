@@ -129,7 +129,7 @@ module Invidious::Routes::API::V1::Authenticated
     page = env.params.query["page"]?.try &.to_i?
     page ||= 1
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    videos, notifications, _ = Invidious::User::Users.get_subscription_feed(user, max_results, page)
 
     JSON.build do |json|
       json.object do
