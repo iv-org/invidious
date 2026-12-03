@@ -467,6 +467,9 @@
             readObj = await reader.read();
           }
         }
+      } else if (response.body) {
+        // Not read: stop downloading it, so the connection is free for the retry
+        response.body.cancel().catch(function () {});
       }
     } catch (err) {
       if (err instanceof ShakaError) throw err;
