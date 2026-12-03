@@ -80,8 +80,9 @@ module Invidious::Videos::Parser
           next if !text
 
           accessibility_label = part["accessibilityLabel"]?.try &.as_s || ""
+          has_author_marker = !part.dig?("text", "commandRuns").nil? || !part.dig?("text", "attachmentRuns").nil?
 
-          if author.empty? && (part.dig?("text", "commandRuns") || part.dig?("text", "attachmentRuns"))
+          if author.empty? && has_author_marker
             author = text
             ucid = part.dig?("text", "commandRuns", 0, "onTap", "innertubeCommand", "browseEndpoint", "browseId").try &.as_s || ucid
             author_verified = part.dig?("text", "attachmentRuns").try(&.as_a).try &.any? { |run|
@@ -89,7 +90,7 @@ module Invidious::Videos::Parser
             } || author_verified
           end
 
-          if view_count_text.nil? && (accessibility_label.includes?("view") || text.includes?("view") || accessibility_label.includes?("watching") || text.includes?("watching"))
+          if view_count_text.nil? && !has_author_marker && text.matches?(/\d/) && (accessibility_label.includes?("view") || text.includes?("view") || accessibility_label.includes?("watching") || text.includes?("watching"))
             view_count_text = text
           end
 
