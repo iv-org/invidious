@@ -25,6 +25,10 @@ module Invidious::Routes::API::Manifest
       haltf env, status_code: 403
     end
 
+    # Without Invidious companion the video has no stream (only the SABR player
+    # can play it): don't return an empty manifest
+    haltf env, status_code: 403 if video.no_backend_streams?
+
     if dashmpd = video.dash_manifest_url
       response = YT_POOL.client &.get(URI.parse(dashmpd).request_target)
 
