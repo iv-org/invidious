@@ -35,7 +35,9 @@
     var referenceCount = box.reader.readUint16();
 
     var unscaledStartTime = earliestPresentationTime;
-    var startByte = sidxOffset + box.size + firstOffset;
+    // The first reference starts after the SIDX box, wherever the box is in the
+    // index range (box.start is 0 when it's the first box)
+    var startByte = sidxOffset + box.start + box.size + firstOffset;
 
     for (var i = 0; i < referenceCount; i++) {
       var chunk = box.reader.readUint32();
