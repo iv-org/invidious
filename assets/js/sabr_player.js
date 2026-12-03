@@ -634,10 +634,11 @@ var SABRPlayer = (function () {
             'LANGUAGE="' + (format.language ? cleanHlsString(format.language) : 'und') + '",' +
             'DEFAULT=' + (format.is_original ? 'YES' : 'NO') + ',' +
             'AUTOSELECT=' + (format.is_auto_dubbed ? 'NO' : 'YES') + ',' +
-            'CHANNELS=' + format.audio_channels.toFixed(0) + ',' +
+            // Quoted strings, as RFC 8216 requires for CHANNELS and AUDIO
+            'CHANNELS="' + format.audio_channels.toFixed(0) + '",' +
             'SAMPLE-RATE=' + sampleRate;
 
-          lines[i] = lines[i] + ',AUDIO=' + groupId;
+          lines[i] = lines[i] + ',AUDIO="' + groupId + '"';
           if (linesToInsert.indexOf(mediaLine) === -1) linesToInsert.push(mediaLine);
         }
       }
