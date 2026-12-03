@@ -21,7 +21,6 @@ var SABRPlayer = (function () {
   var PLAYBACK_POSITION_KEY = 'save_player_pos';
   var LEGACY_PLAYBACK_POSITION_KEY = 'youtube_playback_positions';
   var MAX_SAVED_POSITIONS = 500;
-  var SAVE_POSITION_INTERVAL_MS = 5000;
 
   // Video codec preference (quality_sabr) -> shaka codec prefixes.
   var CODEC_PREFERENCES = {
@@ -77,7 +76,9 @@ var SABRPlayer = (function () {
   var lastPlaybackTime = 0;
   var innertube = null;
   var clientConfig = null;
-  var savePositionInterval = null;
+  // Whole second of the last position save (saved like the classic player: on
+  // every new second of timeupdate, so seeks while paused are saved too).
+  var lastSavedSecond = -1;
   var playbackWebPoToken = null;
   var coldStartToken = null;
   var playbackWebPoTokenContentBinding = null;
@@ -211,9 +212,6 @@ var SABRPlayer = (function () {
   function getPlaybackPosition(videoId) {
     var time = Number(getPlaybackPositions()[videoId]);
     return isFinite(time) && time > 0 ? time : 0;
-  }
-  function stopPositionSaving() {
-    if (savePositionInterval) { clearInterval(savePositionInterval); savePositionInterval = null; }
   }
 
   function base64ToU8(base64) {
@@ -450,6 +448,11 @@ var SABRPlayer = (function () {
     videoElement.addEventListener('timeupdate', enforceEndTime);
     videoElement.addEventListener('timeupdate', function () {
       if (videoElement.currentTime > 0) lastPlaybackTime = videoElement.currentTime;
+      var second = Math.floor(videoElement.currentTime);
+      if (second !== lastSavedSecond) {
+        lastSavedSecond = second;
+        saveCurrentPosition();
+      }
     });
 
     // Page-level keyboard shortcuts (installed once per SABRPlayer instance).
@@ -1344,8 +1347,8 @@ var SABRPlayer = (function () {
     // Positions are only saved against media that finished loading: record the
     // current one, then stop saving until this load completes.
     saveCurrentPosition();
-    stopPositionSaving();
     loadedVideoId = null;
+    lastSavedSecond = -1;
     savePositionsEnabled = options.savePlayerPos === true;
     if (!savePositionsEnabled) clearPlaybackPositions();
 
@@ -1587,11 +1590,6 @@ var SABRPlayer = (function () {
         });
       }
 
-      if (savePositionsEnabled && !isActiveLive) {
-        savePositionInterval = setInterval(function () {
-          if (videoElement && !videoElement.paused) saveCurrentPosition();
-        }, SAVE_POSITION_INTERVAL_MS);
-      }
 
       return { player: player, videoElement: videoElement, videoInfo: videoInfo };
     } catch (error) {
@@ -1611,7 +1609,6 @@ var SABRPlayer = (function () {
     loadGeneration++;
     hasPlayed = false;
     saveCurrentPosition();
-    stopPositionSaving();
     loadedVideoId = null;
     if (keydownInstalled) { document.removeEventListener('keydown', handleKeydown); keydownInstalled = false; }
 
