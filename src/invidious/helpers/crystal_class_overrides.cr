@@ -76,6 +76,44 @@ class HTTP::Client
   end
 end
 
+# Allow larger response headers than Crystal's 16 KiB default
+# (HTTP::MAX_HEADERS_SIZE). www.youtube.com sometimes answers with more than
+# that (e.g. a `Connection-Allowlist-Report-Only` header of several hundred
+# entries on /sw.js_data), and the response then fails with "Unexpected end of
+# http response". Same as the standard library, with a larger limit.
+class HTTP::Client::Response
+  MAX_RESPONSE_HEADERS_SIZE = 64 * 1024
+
+  def self.from_io?(io, ignore_body = false, decompress = true, &block)
+    line = io.gets(4096, chomp: true)
+    return yield nil unless line
+
+    pieces = line.split(3)
+    raise "Invalid HTTP response" if pieces.size < 2
+
+    http_version = HTTP.validate_version(pieces[0])
+
+    status_code = pieces[1].to_i?
+
+    unless status_code && 100 <= status_code < 1000
+      raise "Invalid HTTP status code: #{pieces[1]}"
+    end
+
+    status = HTTP::Status.new(status_code)
+    status_message = pieces[2]? ? pieces[2].chomp : ""
+
+    body_type = HTTP::BodyType::OnDemand
+    body_type = HTTP::BodyType::Mandatory if mandatory_body?(status)
+    body_type = HTTP::BodyType::Prohibited if ignore_body
+
+    HTTP.parse_headers_and_body(io, body_type: body_type, decompress: decompress, max_headers_size: MAX_RESPONSE_HEADERS_SIZE) do |headers, body|
+      return yield new status, nil, headers, status_message, http_version, body
+    end
+
+    nil
+  end
+end
+
 # Mute the ClientError exception raised when a connection is flushed.
 # This happends when the connection is unexpectedly closed by the client.
 #
