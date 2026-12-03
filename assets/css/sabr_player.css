@@ -352,3 +352,12 @@
 .sabr-embed-title-hidden {
     display: none;
 }
+
+/* Seek bar thumbnails: Shaka sizes the storyboard image with the size declared for
+   every storyboard image, but YouTube's last one only has the rows (and columns) it
+   needs. Stretched to the declared size, it showed parts of two thumbnails. */
+.sabr-player-container .shaka-player-ui-thumbnail-image {
+    width: auto;
+    height: auto;
+    max-width: none;
+}
