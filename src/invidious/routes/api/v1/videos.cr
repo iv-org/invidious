@@ -438,12 +438,16 @@ module Invidious::Routes::API::V1::Videos
   # Request without any URL parameters to see all the available transcripts.
   def self.transcripts(env)
     env.response.content_type = "application/json"
-    return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
 
     id = env.params.url["id"]
     lang = env.params.query["lang"]?
     label = env.params.query["label"]?
     auto_generated = env.params.query["autogen"]? ? true : false
+
+    # Without `lang`, the transcripts are listed from the captions of the player data
+    if !lang && !CONFIG.player_backend?
+      return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE)
+    end
 
     # Return all available transcript options when none is given
     if !label && !lang
