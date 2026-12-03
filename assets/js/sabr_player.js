@@ -355,11 +355,45 @@ var SABRPlayer = (function () {
     }
   }
 
+  // Shaka asks navigator.mediaCapabilities.decodingInfo() about every variant:
+  // thousands on a video with many audio tracks. Firefox answers each one slowly
+  // (https://bugzilla.mozilla.org/show_bug.cgi?id=2043895), which delayed playback
+  // by ~20 s on such videos. The variants only differ by codec, size, frame rate
+  // and audio layout, and these answers don't depend on the bitrate: cache them on
+  // everything but the bitrate (66 queries instead of 2266 on wCF1HuctBPU).
+  // Configurations with DRM aren't cached.
+  function installDecodingInfoCache() {
+    var capabilities = navigator.mediaCapabilities;
+    if (!capabilities || typeof capabilities.decodingInfo !== 'function' || capabilities.decodingInfo.sabrCached) return;
+    var decodingInfo = capabilities.decodingInfo.bind(capabilities);
+    var cache = new Map();
+    var cached = function (config) {
+      if (!config || config.keySystemConfiguration) return decodingInfo(config);
+      var video = config.video;
+      var audio = config.audio;
+      var key = JSON.stringify([
+        config.type,
+        video ? [video.contentType, video.width, video.height, video.framerate, video.hdrMetadataType, video.colorGamut, video.transferFunction] : null,
+        audio ? [audio.contentType, audio.channels, audio.samplerate, audio.spatialRendering] : null
+      ]);
+      var result = cache.get(key);
+      if (!result) {
+        result = decodingInfo(config);
+        cache.set(key, result);
+        result.catch(function () { cache.delete(key); });
+      }
+      return result.then(function (info) { return Object.assign({}, info, { configuration: config }); });
+    };
+    cached.sabrCached = true;
+    capabilities.decodingInfo = cached;
+  }
+
   async function initializeShakaPlayer(containerElement, listenMode, controls, volumePreference) {
     if (!shaka.Player.isBrowserSupported()) {
       throw new Error('Shaka Player is not supported in this browser');
     }
     shaka.polyfill.installAll();
+    installDecodingInfoCache();
 
     shakaContainer = document.createElement('div');
     // Start in the loading state so the spinner is visible during the initial SABR init.
