@@ -1369,6 +1369,17 @@ var SABRPlayer = (function () {
         if (player.getConfiguration().abr.enabled) reloadOptions.qualityPreference = 'auto';
         else if (activeTrack && activeTrack.height) reloadOptions.qualityPreference = String(activeTrack.height);
       }
+      // ...and the audio track (e.g. a dub chosen in the audio menu)
+      var activeAudio = player && player.getVariantTracks().find(function (t) { return t.active; });
+      if (activeAudio) {
+        reloadOptions.audioSelection = {
+          videoId: currentVideoId,
+          language: activeAudio.language || '',
+          role: (activeAudio.audioRoles && activeAudio.audioRoles[0]) || '',
+          label: activeAudio.label || '',
+          channelCount: activeAudio.channelsCount || 0
+        };
+      }
       if (videoElement) {
         reloadOptions.loop = videoElement.loop;
         // Shaka sets the element's rate to 0 while buffering: read the rate it
@@ -1647,7 +1658,14 @@ var SABRPlayer = (function () {
         var audioPreference = function (role) {
           return { language: originalAudioLang, role: role, label: '', channelCount: 0, codec: '' };
         };
-        try { player.configure('preferredAudio', [audioPreference('main'), audioPreference('')]); } catch (e) {}
+        var audioPreferences = [audioPreference('main'), audioPreference('')];
+        // A server-requested reload keeps the track the viewer was listening to
+        // (see wireSabrStream), falling back to the original one if it's gone
+        var selection = options.audioSelection;
+        if (selection && selection.videoId === videoId) {
+          audioPreferences.unshift({ language: selection.language, role: selection.role, label: selection.label, channelCount: selection.channelCount, codec: '' });
+        }
+        try { player.configure('preferredAudio', audioPreferences); } catch (e) {}
       }
 
       // Preferred video codec (quality_sabr preference). Shaka keeps a single codec
