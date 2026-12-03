@@ -77,6 +77,8 @@ var SABRPlayer = (function () {
   // Last position reached during playback, for live recovery: a critical error
   // can reset the media element's current time before recovery reads it.
   var lastPlaybackTime = 0;
+  // The viewer seeked back to 0 since then: recovery resumes at the start
+  var seekedToStart = false;
   var innertube = null;
   var clientConfig = null;
   // Whole second of the last position save (saved like the classic player: on
@@ -475,9 +477,17 @@ var SABRPlayer = (function () {
     videoElement.addEventListener('waiting', function () { showSpinner(); });
     videoElement.addEventListener('canplay', function () { hideSpinner(); });
     videoElement.addEventListener('pause', saveCurrentPosition);
+    // A seek back to the start, which `timeupdate` alone can't tell apart from the
+    // reset of the video when Shaka clears its source (see `recoverLive`)
+    videoElement.addEventListener('seeked', function () {
+      if (videoElement.currentTime === 0 && hasPlayed) seekedToStart = true;
+    });
     videoElement.addEventListener('timeupdate', enforceEndTime);
     videoElement.addEventListener('timeupdate', function () {
-      if (videoElement.currentTime > 0) lastPlaybackTime = videoElement.currentTime;
+      if (videoElement.currentTime > 0) {
+        lastPlaybackTime = videoElement.currentTime;
+        seekedToStart = false;
+      }
       var second = Math.floor(videoElement.currentTime);
       if (second !== lastSavedSecond) {
         lastSavedSecond = second;
@@ -550,6 +560,7 @@ var SABRPlayer = (function () {
       if (!isActiveLive && videoElement) {
         var current = isFinite(videoElement.currentTime) ? videoElement.currentTime : 0;
         if (current > 0) position = current;
+        else if (seekedToStart) position = 0;
         else if (lastPlaybackTime > 0) position = lastPlaybackTime;
       }
     }
@@ -1441,6 +1452,7 @@ var SABRPlayer = (function () {
     // while this one loads.
     liveManifest = null;
     lastPlaybackTime = 0;
+    seekedToStart = false;
     currentVideoId = videoId;
     currentLoadOptions = options;
     playbackWebPoToken = null;
