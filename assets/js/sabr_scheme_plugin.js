@@ -296,8 +296,12 @@
           if (currentState.sabrStreamState.playerReloadRequested) {
             throw createRecoverableNetworkError(ShakaError.Code.OPERATION_ABORTED, operationInputs.uri, operationInputs.requestType);
           }
-          // ...or renewed the PO token / playback cookie: rebuild the body from the
-          // current stream state, like the URL read below.
+          // ...or renewed the PO token / playback cookie, or started or stopped a
+          // SABR context: rebuild the body from the current stream state, like the
+          // URL read below.
+          var preparedContexts = prepareSabrContexts(currentState.sabrStreamState);
+          currentState.abrRequest.streamerContext.sabrContexts = preparedContexts.sabrContexts;
+          currentState.abrRequest.streamerContext.unsentSabrContexts = preparedContexts.unsentSabrContexts;
           currentState.abrRequest.streamerContext.poToken = currentState.sabrStreamState.poToken;
           currentState.abrRequest.streamerContext.playbackCookie = currentState.sabrStreamState.nextRequestPolicy?.playbackCookie;
           currentState.requestInit.body = VideoPlaybackAbrRequest.encode(currentState.abrRequest).finish();
