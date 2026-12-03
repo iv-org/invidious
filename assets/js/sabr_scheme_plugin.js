@@ -713,8 +713,12 @@
         playerTimeMs = url.searchParams.get('startTimeMs');
       }
 
-      var drcEnabled = url.searchParams.has('drc') || !!(activeVariant && activeVariant.audioRoles.indexOf('drc') !== -1);
-      var enableVoiceBoost = url.searchParams.has('vb') || !!(activeVariant && activeVariant.audioRoles.indexOf('voice-boost') !== -1);
+      // An audio request describes its own format (the URL says if it's DRC or voice
+      // boost), which may not be the active one; a video request describes the
+      // active audio track, its companion.
+      var activeAudioRoles = (!streamIsAudio && activeVariant && activeVariant.audioRoles) || [];
+      var drcEnabled = url.searchParams.has('drc') || activeAudioRoles.indexOf('drc') !== -1;
+      var enableVoiceBoost = url.searchParams.has('vb') || activeAudioRoles.indexOf('voice-boost') !== -1;
       var resolution = streamIsVideo ? parseInt(url.searchParams.get('resolution'), 10) : undefined;
 
       var prepared = prepareSabrContexts(sabrStreamState);
