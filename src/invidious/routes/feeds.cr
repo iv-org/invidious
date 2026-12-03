@@ -106,6 +106,7 @@ module Invidious::Routes::Feeds
         Invidious::Database::Users.clear_notifications(user)
         user.notifications = [] of String
       end
+      has_more = videos.size == max_results
 
       return JSON.build do |json|
         json.object do

@@ -82,7 +82,7 @@ module Invidious::Videos::Parser
           accessibility_label = part["accessibilityLabel"]?.try &.as_s || ""
           has_author_marker = !part.dig?("text", "commandRuns").nil? || !part.dig?("text", "attachmentRuns").nil?
 
-          if author.empty? && has_author_marker
+          if author.empty? && (part.dig?("text", "commandRuns") || part.dig?("text", "attachmentRuns"))
             author = text
             ucid = part.dig?("text", "commandRuns", 0, "onTap", "innertubeCommand", "browseEndpoint", "browseId").try &.as_s || ucid
             author_verified = part.dig?("text", "attachmentRuns").try(&.as_a).try &.any? { |run|
