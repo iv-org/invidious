@@ -6,8 +6,16 @@ def strip_url_trailing_punctuation(url : String) : String
 
   while end_index > 0
     case chars[end_index - 1]
-    when '.', ',', ':', ';', '!', '?', '\'', '"', '*', '~'
+    when '.', ',', ':', '!', '?', '\'', '"', '*', '~'
       end_index -= 1
+    when ';'
+      entity_start = end_index - 2
+      entity_start -= 1 while entity_start >= 0 && chars[entity_start].ascii_alphanumeric?
+      if entity_start < end_index - 2 && entity_start >= 0 && chars[entity_start] == '&'
+        end_index = entity_start
+      else
+        break
+      end
     when ')'
       break if open_parens >= close_parens
       close_parens -= 1

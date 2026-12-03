@@ -6,7 +6,6 @@ Spectator.describe "strip_url_trailing_punctuation" do
     expect(strip_url_trailing_punctuation("https://example.com,")).to eq("https://example.com")
     expect(strip_url_trailing_punctuation("https://example.com...")).to eq("https://example.com")
     expect(strip_url_trailing_punctuation("https://example.com/page)!?")).to eq("https://example.com/page")
-    expect(strip_url_trailing_punctuation("https://example.com/page;")).to eq("https://example.com/page")
     expect(strip_url_trailing_punctuation("https://example.com/page\"")).to eq("https://example.com/page")
   end
 
@@ -30,6 +29,28 @@ Spectator.describe "strip_url_trailing_punctuation" do
       .to eq("https://www.youtube.com/watch?v=abcdefghij_")
     expect(strip_url_trailing_punctuation("https://example.com/a_b_c_"))
       .to eq("https://example.com/a_b_c_")
+  end
+
+  it "keeps non-entity terminal semicolons" do
+    expect(strip_url_trailing_punctuation("https://example.com/resource;"))
+      .to eq("https://example.com/resource;")
+    expect(strip_url_trailing_punctuation("https://example.com/page;"))
+      .to eq("https://example.com/page;")
+    expect(strip_url_trailing_punctuation("https://example.com/&;"))
+      .to eq("https://example.com/&;")
+  end
+
+  it "excludes a complete entity-like suffix" do
+    expect(strip_url_trailing_punctuation("https://example.com/search?q=x&hl;"))
+      .to eq("https://example.com/search?q=x")
+    expect(strip_url_trailing_punctuation("https://example.com/search?q=x&hl;."))
+      .to eq("https://example.com/search?q=x")
+    expect(strip_url_trailing_punctuation("https://example.com/foo&bar;"))
+      .to eq("https://example.com/foo")
+    expect(strip_url_trailing_punctuation("https://example.com/foo;&amp;"))
+      .to eq("https://example.com/foo;")
+    expect(strip_url_trailing_punctuation("https://example.com/?a=1&b=2;"))
+      .to eq("https://example.com/?a=1&b=2;")
   end
 
   it "strips a long run of unmatched closing parentheses" do
@@ -80,6 +101,15 @@ Spectator.describe "text_to_parsed_content" do
     expect(runs.size).to eq(3)
     expect(runs[1].dig("navigationEndpoint", "urlEndpoint", "url").as_s).to eq("https://youtu.be/abcdefghij_")
     expect(runs[2].dig("text").as_s).to eq(" now\n")
+  end
+
+  it "keeps a non-entity semicolon and excludes an entity-like suffix in links" do
+    runs = text_to_parsed_content("See https://example.com/resource; and https://example.com/search?q=x&hl; done").dig("runs").as_a
+
+    expect(runs.size).to eq(5)
+    expect(runs[1].dig("navigationEndpoint", "urlEndpoint", "url").as_s).to eq("https://example.com/resource;")
+    expect(runs[3].dig("navigationEndpoint", "urlEndpoint", "url").as_s).to eq("https://example.com/search?q=x")
+    expect(runs[4].dig("text").as_s).to eq("&hl; done\n")
   end
 
   it "keeps URLs containing balanced parentheses intact" do
