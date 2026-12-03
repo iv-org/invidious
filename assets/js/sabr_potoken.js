@@ -123,10 +123,20 @@ var BotguardService = (function() {
 
             return { client: client, minter: minter, challenge: challenge };
         } catch (error) {
-            if (client) {
-                try { client.shutdown(); } catch (e) { /* ignore */ }
-            }
+            if (client) shutdownClient(client);
             throw error;
+        }
+    }
+
+    /**
+     * Shut a BotGuard client down, ignoring errors. shutdown() is asynchronous
+     * in bgutils-js 4 and can reject (e.g. when it times out).
+     */
+    function shutdownClient(client) {
+        try {
+            Promise.resolve(client.shutdown()).catch(function () { /* ignore */ });
+        } catch (e) {
+            // ignore
         }
     }
 
@@ -147,7 +157,7 @@ var BotguardService = (function() {
             // dispose() may have run after attemptInit's last check: never publish
             // a stale attempt, release its client instead.
             if (gen !== generation) {
-                try { result.client.shutdown(); } catch (e) { /* ignore */ }
+                shutdownClient(result.client);
                 return undefined;
             }
             botguardClient = result.client;
@@ -214,13 +224,7 @@ var BotguardService = (function() {
     function dispose() {
         generation++;
         initializationPromise = null;
-        if (botguardClient) {
-            try {
-                botguardClient.shutdown();
-            } catch (e) {
-                // Ignore shutdown errors
-            }
-        }
+        if (botguardClient) shutdownClient(botguardClient);
         botguardClient = null;
         integrityTokenBasedMinter = null;
         bgChallenge = null;
