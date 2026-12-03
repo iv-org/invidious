@@ -1362,6 +1362,13 @@ var SABRPlayer = (function () {
         reloadOptions.startPaused = wasPaused;
         reloadOptions.autoplay = !wasPaused;
       }
+      // Keep the quality mode the viewer may have changed in the menu: Auto, or the
+      // resolution picked (the closest one at or below it if it's gone)
+      if (player && !(currentLoadOptions && currentLoadOptions.listen)) {
+        var activeTrack = player.getVariantTracks().find(function (t) { return t.active; });
+        if (player.getConfiguration().abr.enabled) reloadOptions.qualityPreference = 'auto';
+        else if (activeTrack && activeTrack.height) reloadOptions.qualityPreference = String(activeTrack.height);
+      }
       if (videoElement) {
         reloadOptions.loop = videoElement.loop;
         // Shaka sets the element's rate to 0 while buffering: read the rate it
