@@ -10,7 +10,9 @@ def strip_url_trailing_punctuation(url : String) : String
       end_index -= 1
     when ';'
       entity_start = end_index - 2
-      entity_start -= 1 while entity_start >= 0 && chars[entity_start].ascii_alphanumeric?
+      while entity_start >= 0 && chars[entity_start].ascii_alphanumeric?
+        entity_start -= 1
+      end
       if entity_start < end_index - 2 && entity_start >= 0 && chars[entity_start] == '&'
         end_index = entity_start
       else
