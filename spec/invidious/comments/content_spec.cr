@@ -22,6 +22,11 @@ Spectator.describe "strip_url_trailing_punctuation" do
       .to eq("https://en.wikipedia.org/wiki/Crystal_(programming_language)")
   end
 
+  it "keeps a matched trailing parenthesis after an unmatched one" do
+    expect(strip_url_trailing_punctuation("https://example.com/)foo(bar)"))
+      .to eq("https://example.com/)foo(bar)")
+  end
+
   it "keeps trailing underscores in YouTube video IDs" do
     expect(strip_url_trailing_punctuation("https://youtu.be/abcdefghij_"))
       .to eq("https://youtu.be/abcdefghij_")

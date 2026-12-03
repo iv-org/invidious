@@ -1,8 +1,17 @@
 def strip_url_trailing_punctuation(url : String) : String
-  open_parens = url.count('(')
-  close_parens = url.count(')')
   chars = url.chars
   end_index = chars.size
+  matched_close = Array(Bool).new(chars.size, false)
+  depth = 0
+
+  chars.each_with_index do |char, index|
+    if char == '('
+      depth += 1
+    elsif char == ')' && depth > 0
+      depth -= 1
+      matched_close[index] = true
+    end
+  end
 
   while end_index > 0
     case chars[end_index - 1]
@@ -19,8 +28,7 @@ def strip_url_trailing_punctuation(url : String) : String
         break
       end
     when ')'
-      break if open_parens >= close_parens
-      close_parens -= 1
+      break if matched_close[end_index - 1]
       end_index -= 1
     else
       break
