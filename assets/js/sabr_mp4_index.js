@@ -102,10 +102,10 @@
       parser.parse(sidxData);
     }
 
-    if (references) {
+    if (references && references.length) {
       return references;
     } else {
-      console.error('[parseMp4SegmentIndex] Invalid box type, expected "sidx".');
+      console.error('[parseMp4SegmentIndex] Invalid or empty "sidx" box.');
       throw new ShakaError(SeverityCritical, CategoryMedia, ShakaError.Code.MP4_SIDX_WRONG_BOX_TYPE);
     }
   }
