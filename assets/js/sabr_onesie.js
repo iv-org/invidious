@@ -196,10 +196,18 @@
     });
 
     var reader = resp.body.getReader();
-    while (true) {
-      var chunk = await reader.read();
-      if (chunk.done) break;
-      await umpReader.feed(chunk.value);
+    try {
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        await umpReader.feed(chunk.value);
+      }
+    } catch (err) {
+      // Decoding failed: stop the download, the caller falls back to another request
+      await reader.cancel().catch(function () {});
+      throw err;
+    } finally {
+      reader.releaseLock();
     }
 
     if (!header || !responseData) throw new Error('Onesie player response not found');
