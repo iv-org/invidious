@@ -312,7 +312,14 @@ class Config
         end
       end
     else
-      puts("WARNING: Without Invidious companion, videos can only be played with the SABR player (quality=sabr): the DASH, medium/small qualities, downloads and the video streams of the API need it. For more information see https://docs.invidious.io/installation/")
+      # SABR streams through the /proxy route, so `disable_proxy` disables it along with DASH
+      disabled = config.disable_proxy
+      sabr_disabled = disabled.is_a?(Bool) ? disabled : (disabled.try(&.includes?("dash")) || false)
+      if sabr_disabled
+        puts("WARNING: Without Invidious companion, and with the SABR player disabled by 'disable_proxy', videos can't be played. Configure Invidious companion. For more information see https://docs.invidious.io/installation/")
+      else
+        puts("WARNING: Without Invidious companion, videos can only be played with the SABR player (quality=sabr): the DASH, medium/small qualities, downloads and the video streams of the API need it. For more information see https://docs.invidious.io/installation/")
+      end
     end
 
     # HMAC_key is mandatory
