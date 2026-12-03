@@ -367,7 +367,8 @@
               break;
             }
             case UMPPartId.MEDIA: {
-              if (mediaHeaderId === data.getUint8(0)) {
+              // The first byte is the header ID: an empty part has none
+              if (data.canReadBytes(0, 1) && mediaHeaderId === data.getUint8(0)) {
                 var split = data.split(1);
                 var remaining = split.remainingBuffer;
                 for (var k = 0; k < remaining.chunks.length; k++) {
@@ -377,7 +378,7 @@
               break;
             }
             case UMPPartId.MEDIA_END: {
-              if (mediaHeaderId === data.getUint8(0)) {
+              if (data.canReadBytes(0, 1) && mediaHeaderId === data.getUint8(0)) {
                 segmentComplete = true;
                 currentState.abortStatus.finished = true;
                 currentState.abortController.abort();
