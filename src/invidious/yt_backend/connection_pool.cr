@@ -254,6 +254,11 @@ end
 def make_sabr_client(url : URI) : HTTP::Client
   client = HTTP::Client.new(url)
 
+  # Set before the outbound proxy: setting it opens the tunnel, which must
+  # time out too
+  client.connect_timeout = 10.seconds
+  client.read_timeout = 30.seconds
+
   if CONFIG.http_proxy
     configure_proxy(client)
     # Never let HTTP::Client's retry fall back to a direct connection.
@@ -264,8 +269,6 @@ def make_sabr_client(url : URI) : HTTP::Client
   client.family = CONFIG.force_resolve
   client.family = Socket::Family::INET if client.family == Socket::Family::UNSPEC
 
-  client.connect_timeout = 10.seconds
-  client.read_timeout = 30.seconds
   # Don't let HTTP::Client advertise/auto-decode a Content-Encoding; we forward
   # the plugin's identity header and stream raw bytes.
   client.compress = false
