@@ -715,25 +715,33 @@ var SABRPlayer = (function () {
   // browser can decode (capped by the quality preference): the preferred one when
   // it does, otherwise the first that does, in CODEC_PREFERENCES order.
   async function chooseCodecFamily(adaptiveFormats, preferred, qualityPreference) {
+    var cap = parseInt(qualityPreference, 10);
+    var capped = isFinite(cap);
+    // Per family: the highest decodable height (at or below the cap when one is set)
     var maxHeight = {};
+    var decodable = false;
     await Promise.all(adaptiveFormats.map(function (fmt) {
       var family = fmt.height ? codecFamily(fmt.mime_type) : null;
       if (!family) return null;
       return canDecode(fmt).then(function (ok) {
-        if (ok) maxHeight[family] = Math.max(maxHeight[family] || 0, fmt.height);
+        if (!ok) return;
+        decodable = true;
+        if (capped && fmt.height > cap) return;
+        maxHeight[family] = Math.max(maxHeight[family] || 0, fmt.height);
       });
     }));
 
+    // Nothing decodable, or nothing under the cap (the lowest quality is then used)
     var families = Object.keys(maxHeight);
-    if (families.length === 0) return preferred;
+    if (!decodable || families.length === 0) return preferred;
     var best = Math.max.apply(null, families.map(function (f) { return maxHeight[f]; }));
-    var cap = parseInt(qualityPreference, 10);
-    var target = qualityPreference === 'worst' ? 0 : (isFinite(cap) ? Math.min(cap, best) : best);
+    var target = qualityPreference === 'worst' ? 0 : best;
 
     if ((maxHeight[preferred] || 0) >= target) return preferred;
     var fallback = Object.keys(CODEC_PREFERENCES).find(function (f) { return (maxHeight[f] || 0) >= target; });
     console.info('[SABRPlayer]', 'Using ' + fallback + ' instead of ' + preferred + ': ' + preferred +
-      ' only goes up to ' + (maxHeight[preferred] || 0) + 'p, ' + fallback + ' to ' + maxHeight[fallback] + 'p');
+      ' only goes up to ' + (maxHeight[preferred] || 0) + 'p, ' + fallback + ' to ' + maxHeight[fallback] + 'p' +
+      (capped ? ' (at most ' + cap + 'p)' : ''));
     return fallback;
   }
 
