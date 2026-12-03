@@ -259,17 +259,21 @@ module Invidious::Routes::Proxy
         # Timeouts aren't retried: they wouldn't be faster the second time.
         fresh = false
         loop do
+          # A redirect only counts once its body was read: an attempt that failed
+          # while reading it must not leave its target to the retry
+          redirect_status = nil
+          location = nil
           begin
             get_sabr_pool(target_host).client(fresh: fresh) do |client|
               client.exec(request) do |response|
                 # Follow upstream redirects here, so the browser never gets a Google
                 # URL (and every hop goes through the same host checks and egress).
                 if response.status.redirection? && (loc = response.headers["Location"]?)
-                  redirect_status = response.status
-                  location = loc
                   # Drain the redirect body so the pooled connection is clean for
                   # reuse when we follow the redirect with a fresh client.
                   response.body_io.skip_to_end
+                  redirect_status = response.status
+                  location = loc
                   next
                 end
 
