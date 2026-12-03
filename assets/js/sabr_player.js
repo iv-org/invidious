@@ -326,12 +326,13 @@ var SABRPlayer = (function () {
     }
   }
 
-  // Mint a brand new content-bound WebPO token for the current video. Used by the
-  // sabr: scheme when the server answers with StreamProtectionStatus 3
-  // (ATTESTATION_REQUIRED) and refuses to send any more media until we re-attest.
-  async function mintFreshPoToken() {
-    var videoId = currentVideoId;
-    var generation = loadGeneration;
+  // Mint a brand new content-bound WebPO token for the video of the load
+  // `generation`. Used by the sabr: scheme when the server answers with
+  // StreamProtectionStatus 3 (ATTESTATION_REQUIRED) and refuses to send any more
+  // media until we re-attest. See `poTokenMinter`.
+  async function mintFreshPoToken(videoId, generation) {
+    // A stream of a previous load: its token would be minted for the new video
+    if (generation !== loadGeneration) return null;
     // BotGuard only runs on the WEB/Onesie path. Other clients (VISIONOS) don't use
     // an attested token: the scheme handles a null token as a failed renewal.
     if (!videoId || playerClient() !== 'WEB') return null;
@@ -351,6 +352,13 @@ var SABRPlayer = (function () {
       console.warn('[SABRPlayer]', 'Failed to re-mint WebPO token', err);
       return null;
     }
+  }
+
+  // The token renewal function given to the sabr: scheme of the current load
+  function poTokenMinter() {
+    var videoId = currentVideoId;
+    var generation = loadGeneration;
+    return function () { return mintFreshPoToken(videoId, generation); };
   }
 
   // Shaka asks navigator.mediaCapabilities.decodingInfo() about every variant:
@@ -1563,7 +1571,7 @@ var SABRPlayer = (function () {
           try { sabrStream.cleanup(); } catch (e) {}
         }
         sabrStream = window.setupSabrScheme(
-          SABRPlayer._lastSabrData, getPlayer, getManifest, getPlayerWidth, getPlayerHeight, mintFreshPoToken
+          SABRPlayer._lastSabrData, getPlayer, getManifest, getPlayerWidth, getPlayerHeight, poTokenMinter()
         );
         wireSabrStream(loadVideo);
       }
