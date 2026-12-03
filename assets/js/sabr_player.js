@@ -1534,6 +1534,10 @@ var SABRPlayer = (function () {
       }
 
       applyPlaybackSettings(options);
+      // Audio only: show the video thumbnail instead of a black box, like the
+      // classic player
+      if (options.listen && options.poster) videoElement.poster = options.poster;
+      else videoElement.removeAttribute('poster');
       if (!options.listen) {
         applyQualityPreference(options.qualityPreference);
         applyCaptionPreference(options.preferredCaptions);

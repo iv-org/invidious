@@ -35,6 +35,7 @@
             autoplay: data.autoplay === 'true',
             loop: data.videoLoop === 'true',
             listen: data.listen === 'true',
+            poster: data.poster || '',
             speed: parseFloat(data.speed) || 1,
             startTime: (hasStartParam || videoStart > 0) && isFinite(videoStart) ? videoStart : undefined,
             endTime: videoEnd > 0 ? videoEnd : undefined,
