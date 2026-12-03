@@ -480,6 +480,10 @@
         throw createRecoverableNetworkError(ShakaError.Code.OPERATION_ABORTED, operationInputs.uri, operationInputs.requestType);
       } else if (currentState.abortStatus.timedOut) {
         throw createRecoverableNetworkError(ShakaError.Code.TIMEOUT, operationInputs.uri, operationInputs.requestType);
+      } else if (!currentState.abortStatus.finished && currentState.sabrStreamState.playerReloadRequested) {
+        // Aborted by a player reload (RELOAD_PLAYER_RESPONSE): not retried by Shaka,
+        // the reload replaces this stream
+        throw createRecoverableNetworkError(ShakaError.Code.OPERATION_ABORTED, operationInputs.uri, operationInputs.requestType);
       } else if (!currentState.abortStatus.finished) {
         throw createRecoverableNetworkError(ShakaError.Code.HTTP_ERROR, operationInputs.uri, err, operationInputs.requestType);
       }
