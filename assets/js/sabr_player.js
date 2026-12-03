@@ -637,6 +637,60 @@ var SABRPlayer = (function () {
     return live ? buttons.filter(function (b) { return b !== 'sabr_audio_tracks'; }) : buttons;
   }
 
+  function codecFamily(mimeType) {
+    var codecs = (/codecs="?([^",;]+)/.exec(mimeType || '') || [])[1] || '';
+    return Object.keys(CODEC_PREFERENCES).find(function (family) {
+      return CODEC_PREFERENCES[family].some(function (prefix) { return codecs.indexOf(prefix) === 0; });
+    }) || null;
+  }
+
+  function canDecode(fmt) {
+    // decodingInfo rejects the short "vp9" YouTube uses: give the full form, like
+    // Shaka does
+    var mimeType = (fmt.mime_type || '').replace(/codecs="vp9"/, 'codecs="vp09.00.10.08"');
+    if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
+      return navigator.mediaCapabilities.decodingInfo({
+        type: 'media-source',
+        video: {
+          contentType: mimeType,
+          width: fmt.width,
+          height: fmt.height,
+          bitrate: fmt.bitrate || 1,
+          framerate: fmt.fps || 30
+        }
+      }).then(function (info) { return !!info.supported; }, function () { return false; });
+    }
+    return Promise.resolve(!!(window.MediaSource && MediaSource.isTypeSupported(mimeType)));
+  }
+
+  // Shaka plays a single video codec family, so the preferred codec hides the
+  // qualities only other codecs have (u7MTwS99Tq8: VP9 stops at 360p, H.264 goes
+  // to 1080p). Like youtube.com, use a codec that covers the best quality this
+  // browser can decode (capped by the quality preference): the preferred one when
+  // it does, otherwise the first that does, in CODEC_PREFERENCES order.
+  async function chooseCodecFamily(adaptiveFormats, preferred, qualityPreference) {
+    var maxHeight = {};
+    await Promise.all(adaptiveFormats.map(function (fmt) {
+      var family = fmt.height ? codecFamily(fmt.mime_type) : null;
+      if (!family) return null;
+      return canDecode(fmt).then(function (ok) {
+        if (ok) maxHeight[family] = Math.max(maxHeight[family] || 0, fmt.height);
+      });
+    }));
+
+    var families = Object.keys(maxHeight);
+    if (families.length === 0) return preferred;
+    var best = Math.max.apply(null, families.map(function (f) { return maxHeight[f]; }));
+    var cap = parseInt(qualityPreference, 10);
+    var target = qualityPreference === 'worst' ? 0 : (isFinite(cap) ? Math.min(cap, best) : best);
+
+    if ((maxHeight[preferred] || 0) >= target) return preferred;
+    var fallback = Object.keys(CODEC_PREFERENCES).find(function (f) { return (maxHeight[f] || 0) >= target; });
+    console.info('[SABRPlayer]', 'Using ' + fallback + ' instead of ' + preferred + ': ' + preferred +
+      ' only goes up to ' + (maxHeight[preferred] || 0) + 'p, ' + fallback + ' to ' + maxHeight[fallback] + 'p');
+    return fallback;
+  }
+
   // Video quality preference (quality_sabr_resolution), with the same rules as the
   // classic DASH player: "auto" keeps ABR; "best"/"worst" pin the highest/lowest
   // quality; a height pins the highest quality at or below it (the lowest one when
@@ -1545,7 +1599,12 @@ var SABRPlayer = (function () {
       // Preferred video codec (quality_sabr preference). Shaka keeps a single codec
       // family; it falls back to another one when the preferred codec isn't available
       // or can't be decoded.
-      var preferredCodecs = CODEC_PREFERENCES[options.codecPreference] || [];
+      var codecPreference = options.codecPreference;
+      if (!isLive && !options.listen && streamingData.adaptive_formats) {
+        codecPreference = await chooseCodecFamily(streamingData.adaptive_formats, codecPreference, options.qualityPreference);
+        if (generation !== loadGeneration) throw new Error('Load superseded');
+      }
+      var preferredCodecs = CODEC_PREFERENCES[codecPreference] || [];
       player.configure('preferredVideo', preferredCodecs.map(function (codec) {
         return { label: '', role: '', language: '', codec: codec, hdrLevel: '', layout: '' };
       }));
