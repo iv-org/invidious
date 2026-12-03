@@ -292,6 +292,13 @@
     to { transform: rotate(360deg); }
 }
 
+/* Reduced motion: a still ring, which still shows that the player is loading */
+@media (prefers-reduced-motion: reduce) {
+    .sabr-loading-spinner {
+        animation: none;
+    }
+}
+
 /* preload=0: poster with a play button until the viewer starts playback */
 .sabr-click-to-play {
     position: absolute;
