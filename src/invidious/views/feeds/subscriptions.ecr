@@ -68,7 +68,15 @@
 <div id="subscriptions-sentinel"
      data-page="<%= page %>"
      data-max-results="<%= max_results %>"
-     data-has-more="<%= (videos.size + notifications.size) == max_results %>"></div>
+     data-has-more="<%= has_more %>"></div>
+
+<%=
+  IV::Frontend::Pagination.nav_numeric(locale,
+    base_url: base_url,
+    current_page: page,
+    show_next: has_more
+  )
+%>
 
 <script src="/js/watched_indicator.js"></script>
 <script src="/js/subscriptions_scroll_loading.js"></script>
