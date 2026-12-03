@@ -1309,10 +1309,12 @@ var SABRPlayer = (function () {
 
   function wireSabrStream(loadFn) {
     if (!sabrStream) return;
-    // A reload request from a stream that a newer load replaced must not reload the
-    // new video.
+    // A reload request (or backoff notice) from a stream that a newer load replaced
+    // must not act on the new video.
     var wiredGeneration = loadGeneration;
     sabrStream.onBackoffRequested(function (info) {
+      // A stream that a newer load replaced: its throttling isn't the new video's
+      if (wiredGeneration !== loadGeneration) return;
       var ms = info && info.backoffMs ? info.backoffMs : 0;
       console.warn('[SABRPlayer] SABR backoff requested:', ms, 'ms');
       var toast = document.querySelector('.sabr-backoff-toast');
