@@ -210,6 +210,15 @@ class Config
     property max_goal_buffer_length : Int32? = 60
   end
 
+  # Without Invidious companion, the server gets no player data (streams,
+  # captions, storyboards): videos are only played by the SABR player, which
+  # gets them in the browser. The endpoints serving that data answer 403.
+  def player_backend? : Bool
+    invidious_companion.present?
+  end
+
+  NO_PLAYER_BACKEND_MESSAGE = "This endpoint isn't available."
+
   def disabled?(option)
     case disabled = CONFIG.disable_proxy
     when Bool

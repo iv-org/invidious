@@ -34,6 +34,7 @@ module Invidious::Routes::API::V1::Videos
 
   def self.captions(env)
     env.response.content_type = "application/json"
+    return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
 
     id = env.params.url["id"]
     region = env.params.query["region"]? || env.params.body["region"]?
@@ -190,6 +191,7 @@ module Invidious::Routes::API::V1::Videos
   # See https://support.jwplayer.com/articles/how-to-add-preview-thumbnails
   def self.storyboards(env)
     env.response.content_type = "application/json"
+    return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
 
     id = env.params.url["id"]
     region = env.params.query["region"]?
@@ -436,6 +438,7 @@ module Invidious::Routes::API::V1::Videos
   # Request without any URL parameters to see all the available transcripts.
   def self.transcripts(env)
     env.response.content_type = "application/json"
+    return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
 
     id = env.params.url["id"]
     lang = env.params.query["lang"]?

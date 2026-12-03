@@ -13,6 +13,8 @@ module Invidious::Routes::API::Manifest
       return env.redirect "#{invidious_companion.public_url}/api/manifest/dash/id/#{id}?#{env.params.query}"
     end
 
+    haltf env, status_code: 403 if !CONFIG.player_backend?
+
     # Since some implementations create playlists based on resolution regardless of different codecs,
     # we can opt to only add a source to a representation if it has a unique height within that representation
     unique_res = env.params.query["unique_res"]?.try { |q| (q == "true" || q == "1").to_unsafe }
@@ -173,6 +175,7 @@ module Invidious::Routes::API::Manifest
 
   # /api/manifest/hls_playlist/*
   def self.get_hls_playlist(env)
+    haltf env, status_code: 403 if !CONFIG.player_backend?
     response = YT_POOL.client &.get(env.request.path)
 
     if response.status_code != 200
@@ -229,6 +232,7 @@ module Invidious::Routes::API::Manifest
 
   # /api/manifest/hls_variant/*
   def self.get_hls_variant(env)
+    haltf env, status_code: 403 if !CONFIG.player_backend?
     response = YT_POOL.client &.get(env.request.path)
 
     if response.status_code != 200

@@ -3,6 +3,7 @@ module Invidious::Routes::VideoPlayback
 
   # /videoplayback
   def self.get_video_playback(env)
+    return Errors.error_template(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
     locale = env.get("preferences").as(Preferences).locale
     query_params = env.params.query
 
@@ -219,6 +220,7 @@ module Invidious::Routes::VideoPlayback
 
   # /videoplayback/*
   def self.get_video_playback_greedy(env)
+    return Errors.error_template(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
     path = env.request.path
 
     path = path.lchop("/videoplayback/")
@@ -262,6 +264,7 @@ module Invidious::Routes::VideoPlayback
   # YouTube /videoplayback links expire after 6 hours,
   # so we have a mechanism here to redirect to the latest version
   def self.latest_version(env)
+    return Errors.error_template(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
     if CONFIG.invidious_companion.present?
       invidious_companion = CONFIG.invidious_companion.sample
       return env.redirect "#{invidious_companion.public_url}/latest_version?#{env.params.query}"

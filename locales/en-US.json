@@ -108,6 +108,7 @@
     "sabr_audio_track": "Audio track",
     "sabr_backoff_retrying": "Throttled by YouTube, retrying in `x` s…",
     "sabr_play": "Play",
+    "This endpoint isn't available.": "This endpoint isn't available.",
     "preferences_volume_label": "Player volume: ",
     "preferences_comments_label": "Default comments: ",
     "youtube": "YouTube",
