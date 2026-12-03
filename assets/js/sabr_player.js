@@ -1356,7 +1356,15 @@ var SABRPlayer = (function () {
       // (new visitorData) and a re-attested BotGuard, instead of reusing the same
       // session identity. The 60s SABR wall is tied to the session/streaming
       // context, so a fresh session is what actually lets the reload recover.
-      var resumeAt = (videoElement && isFinite(videoElement.currentTime)) ? videoElement.currentTime : undefined;
+      // Once playback started, resume where the viewer is, even at 0 after a seek
+      // there (the element can read 0 when Shaka cleared it: use the last position)
+      var resumeAt;
+      if (hasPlayed && videoElement) {
+        var current = isFinite(videoElement.currentTime) ? videoElement.currentTime : 0;
+        if (current > 0) resumeAt = current;
+        else if (seekedToStart) resumeAt = 0;
+        else if (lastPlaybackTime > 0) resumeAt = lastPlaybackTime;
+      }
       var wasPaused = !!(videoElement && videoElement.paused);
       innertube = null;
       clientConfig = null;
@@ -1366,7 +1374,7 @@ var SABRPlayer = (function () {
       var reloadOptions = Object.assign({}, currentLoadOptions || {});
       // The excerpt's own start (start=...) stays the loop start
       if (reloadOptions.loopStart === undefined) reloadOptions.loopStart = reloadOptions.startTime;
-      if (resumeAt !== undefined && resumeAt > 1) reloadOptions.startTime = resumeAt;
+      if (resumeAt !== undefined) reloadOptions.startTime = resumeAt;
       // A server-requested reload resumes at the same position, in the same play/pause
       // state, loop and speed (the user may have changed them since the page loaded).
       // Before playback has started, the video is paused because nothing called play()
