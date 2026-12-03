@@ -22,6 +22,20 @@ Spectator.describe "strip_url_trailing_punctuation" do
     expect(strip_url_trailing_punctuation("https://en.wikipedia.org/wiki/Crystal_(programming_language))"))
       .to eq("https://en.wikipedia.org/wiki/Crystal_(programming_language)")
   end
+
+  it "keeps trailing underscores in YouTube video IDs" do
+    expect(strip_url_trailing_punctuation("https://youtu.be/abcdefghij_"))
+      .to eq("https://youtu.be/abcdefghij_")
+    expect(strip_url_trailing_punctuation("https://www.youtube.com/watch?v=abcdefghij_"))
+      .to eq("https://www.youtube.com/watch?v=abcdefghij_")
+    expect(strip_url_trailing_punctuation("https://example.com/a_b_c_"))
+      .to eq("https://example.com/a_b_c_")
+  end
+
+  it "strips a long run of unmatched closing parentheses" do
+    expect(strip_url_trailing_punctuation("https://example.com/" + ")" * 100))
+      .to eq("https://example.com/")
+  end
 end
 
 Spectator.describe "text_to_parsed_content" do
@@ -58,6 +72,14 @@ Spectator.describe "text_to_parsed_content" do
     expect(runs[0].dig("text").as_s).to eq("(visit my website at ")
     expect(runs[1].dig("navigationEndpoint", "urlEndpoint", "url").as_s).to eq("https://example.com")
     expect(runs[2].dig("text").as_s).to eq(")\n")
+  end
+
+  it "keeps a youtu.be link ending in an underscore whole" do
+    runs = text_to_parsed_content("Watch https://youtu.be/abcdefghij_ now").dig("runs").as_a
+
+    expect(runs.size).to eq(3)
+    expect(runs[1].dig("navigationEndpoint", "urlEndpoint", "url").as_s).to eq("https://youtu.be/abcdefghij_")
+    expect(runs[2].dig("text").as_s).to eq(" now\n")
   end
 
   it "keeps URLs containing balanced parentheses intact" do

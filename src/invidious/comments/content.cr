@@ -1,17 +1,22 @@
 def strip_url_trailing_punctuation(url : String) : String
-  loop do
-    case url[-1]?
-    when '.', ',', ':', ';', '!', '?', '\'', '"', '*', '_', '~'
-      url = url.rchop
+  open_parens = url.count('(')
+  close_parens = url.count(')')
+  end_index = url.size
+
+  while end_index > 0
+    case url[end_index - 1]
+    when '.', ',', ':', ';', '!', '?', '\'', '"', '*', '~'
+      end_index -= 1
     when ')'
-      break if url.count('(') >= url.count(')')
-      url = url.rchop
+      break if open_parens >= close_parens
+      close_parens -= 1
+      end_index -= 1
     else
       break
     end
   end
 
-  return url
+  return url[0, end_index]
 end
 
 def text_to_parsed_content(text : String) : JSON::Any
