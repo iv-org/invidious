@@ -23,6 +23,9 @@
     var listeners = []; // { type, fn }
     var pendingTime = null;
     var pendingPlay = false;
+    // pause() called before the video exists, after loading was started (e.g. by a
+    // play() with preload=0): the video then starts playing, pause it on attach
+    var pendingPause = false;
     // Seek deferred until the media has data (see attach), replaced by a newer seek
     var deferredSeek = null;
 
@@ -56,12 +59,14 @@
         play: function () {
             if (video) return video.play().catch(function () {});
             pendingPlay = true;
+            pendingPause = false;
             // preload=0: the player waits for a click before loading anything
             if (typeof window.SABRReleaseStartGate === 'function') window.SABRReleaseStartGate();
             return Promise.resolve();
         },
         pause: function () {
             if (video) video.pause();
+            else pendingPause = true;
             pendingPlay = false;
             return player;
         },
@@ -203,6 +208,10 @@
             if (pendingPlay) {
                 pendingPlay = false;
                 video.play().catch(function () {});
+            }
+            if (pendingPause) {
+                pendingPause = false;
+                video.pause();
             }
         }
     };
