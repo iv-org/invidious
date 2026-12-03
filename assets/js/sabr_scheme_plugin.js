@@ -359,7 +359,7 @@
                 ) {
                   if (operationInputs.isInit && mediaHeader.isInitializationSegment) {
                     mediaHeaderId = mediaHeader.headerId;
-                  } else if (!operationInputs.isInit && mediaHeader.segmentNum === operationInputs.sequenceNumber) {
+                  } else if (!operationInputs.isInit && !mediaHeader.isInitializationSegment && mediaHeader.segmentNum === operationInputs.sequenceNumber) {
                     mediaHeaderId = mediaHeader.headerId;
                   }
                 }
