@@ -388,10 +388,10 @@ private def prune_sabr_pools : Nil
   SABR_POOLS_LAST_PRUNE[0] = now
 
   unused = SABR_POOLS.select { |_, pool| pool.in_use == 0 && now - pool.last_used > SABR_POOL_MAX_UNUSED }
+  # All removed before closing any: closing can yield to another fiber, which
+  # must then create a new pool instead of getting one about to be closed.
+  unused.each_key { |host| SABR_POOLS.delete(host) }
   unused.each do |host, pool|
-    # Removed before closing: closing can yield to another fiber, which must
-    # then create a new pool instead of getting this one.
-    SABR_POOLS.delete(host)
     pool.close
     LOGGER.debug("sabr_pool: Closed the unused HTTP pool for \"https://#{host}\"")
   end
