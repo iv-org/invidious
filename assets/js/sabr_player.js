@@ -570,6 +570,10 @@ var SABRPlayer = (function () {
       // LOAD_INTERRUPTED: another load (or unload) replaced this one; nothing to retry.
       if (e && e.code === shaka.util.Error.Code.LOAD_INTERRUPTED) return;
       console.error('[SABRPlayer]', 'Live stream reload failed', e);
+      if (liveRecoveries >= MAX_LIVE_RECOVERIES) {
+        if (generation === loadGeneration) showErrorDisplay([messages.loadFailed, e && e.message]);
+        return;
+      }
       recoverLive(generation, resume, position);
     });
   }
