@@ -89,7 +89,7 @@
             var button = document.createElement('button');
             button.type = 'button';
             button.className = 'sabr-click-to-play';
-            button.setAttribute('aria-label', 'Play');
+            button.setAttribute('aria-label', container.dataset.i18nPlay || 'Play');
             if (container.dataset.poster) button.style.backgroundImage = 'url("' + container.dataset.poster.replace(/["\\]/g, '') + '")';
             function release() {
                 window.SABRReleaseStartGate = null;

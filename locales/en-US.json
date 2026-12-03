@@ -107,6 +107,7 @@
     "sabr_try_dash_player": "Try DASH player instead",
     "sabr_audio_track": "Audio track",
     "sabr_backoff_retrying": "Throttled by YouTube, retrying in `x` s…",
+    "sabr_play": "Play",
     "preferences_volume_label": "Player volume: ",
     "preferences_comments_label": "Default comments: ",
     "youtube": "YouTube",
