@@ -564,6 +564,8 @@
       var prepared = prepareSabrContexts(currentState.sabrStreamState);
       currentState.abrRequest.streamerContext.sabrContexts = prepared.sabrContexts;
       currentState.abrRequest.streamerContext.unsentSabrContexts = prepared.unsentSabrContexts;
+      // Another request of this stream may have stored a newer policy (and cookie)
+      currentState.abrRequest.streamerContext.playbackCookie = currentState.sabrStreamState.nextRequestPolicy?.playbackCookie;
 
       var body;
       try {
