@@ -39,6 +39,14 @@
             }
         }
 
+        function rearm_observer() {
+            if (!has_more) {
+                return;
+            }
+            observer.unobserve(sentinel);
+            observer.observe(sentinel);
+        }
+
         function load_more() {
             if (is_loading || !has_more) {
                 return;
@@ -66,6 +74,7 @@
 
                     is_loading = false;
                     if (loading) loading.hidden = true;
+                    rearm_observer();
                 },
                 onNon200: function () {
                     show_error('Could not load more related videos.');
