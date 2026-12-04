@@ -1128,22 +1128,6 @@ var SABRPlayer = (function () {
       formats.push(mapFormatToManifestEntry(adaptiveFormats[j]));
     }
 
-    // Drop formats this browser's MSE can't play (e.g. Pale Moon: WebM only).
-    // Without this, Shaka picks the highest-bitrate variant and fails when its
-    // SourceBuffer can't be added (NotSupportedError). On engines that support
-    // everything (Firefox/Chromium) no format is removed, so behavior is unchanged.
-    var unfilteredFormats = formats;
-    if (window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function') {
-      formats = formats.filter(function (f) {
-        return f.mimeType && window.MediaSource.isTypeSupported(f.mimeType);
-      });
-      // Never hand Shaka a manifest without one video or one audio stream: fall
-      // back to the full list and let Shaka's own stream filtering deal with it.
-      var hasVideo = formats.some(function (f) { return f.mimeType && f.mimeType.indexOf('video/') === 0; });
-      var hasAudio = formats.some(function (f) { return f.mimeType && f.mimeType.indexOf('audio/') === 0; });
-      if (!hasVideo || !hasAudio) formats = unfilteredFormats;
-    }
-
     var sabrManifest = {
       duration: duration,
       formats: formats,
