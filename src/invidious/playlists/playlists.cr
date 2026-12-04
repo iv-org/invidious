@@ -199,6 +199,8 @@ struct InvidiousPlaylist
     @approved_channels = channels
     @approved_index = rows
     @video_count = rows.size
+    # The thumbnail may have been picked among all the rows
+    @thumbnail_id = nil
   end
 
   # Offset, in the listing, of the video whose `index` value is *index*
@@ -255,8 +257,26 @@ struct InvidiousPlaylist
   end
 
   def thumbnail
+    thumbnail do |channels|
+      if channels
+        Invidious::Database::PlaylistVideos.select_one_id(self.id, self.index, channels)
+      else
+        Invidious::Database::PlaylistVideos.select_one_id(self.id, self.index)
+      end
+    end
+  end
+
+  # :ditto:
+  #
+  # The block returns the ID of the first video of the playlist, only
+  # among the videos of the given channels when they aren't `nil`
+  # (restricted mode, see `#restrict_to`).
+  def thumbnail(& : Array(String)? -> String?)
     # TODO: Get playlist thumbnail from playlist data rather than first video
-    @thumbnail_id ||= Invidious::Database::PlaylistVideos.select_one_id(self.id, self.index) || "-----------"
+    @thumbnail_id ||= begin
+      # Restricted mode: no lookup when no video is approved
+      (yield @approved_channels unless @approved_index.try &.empty?) || "-----------"
+    end
     "/vi/#{@thumbnail_id}/mqdefault.jpg"
   end
 

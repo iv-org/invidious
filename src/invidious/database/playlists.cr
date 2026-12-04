@@ -274,6 +274,20 @@ module Invidious::Database::PlaylistVideos
     return PG_DB.query_one?(request, plid, index, as: String)
   end
 
+  # :ditto:
+  #
+  # Only the videos of the given channels (restricted mode)
+  def select_one_id(plid : String, index : VideoIndex, ucids : Array(String)) : String?
+    request = <<-SQL
+      SELECT id FROM playlist_videos
+      WHERE plid = $1 AND ucid = ANY($3)
+      ORDER BY array_position($2, index)
+      LIMIT 1
+      SQL
+
+    return PG_DB.query_one?(request, plid, index, ucids, as: String)
+  end
+
   def select_ids(plid : String, index : VideoIndex, limit = 500) : Array(String)
     request = <<-SQL
       SELECT id FROM playlist_videos

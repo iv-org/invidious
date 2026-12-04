@@ -1057,6 +1057,44 @@ Spectator.describe Invidious::RestrictedMode do
       expect(playlist.video_count).to eq(2)
       expect(playlist.listing_offset(22_i64)).to eq(1)
     end
+
+    it "picks the thumbnail among the approved videos" do
+      # Regression: the card of /feed/playlists showed the first video of
+      # the playlist, approved or not
+      playlist = iv_playlist([11_i64, 22_i64])
+      playlist.thumbnail_id = "unapproved1"
+      playlist = RM.restrict_playlist(playlist, approval) { |_| [22_i64] }
+      requested = [] of Array(String)?
+      thumbnail = playlist.thumbnail do |channels|
+        requested << channels
+        "approved001"
+      end
+      expect(requested).to eq([[APPROVED_UCID]])
+      expect(thumbnail).to eq("/vi/approved001/mqdefault.jpg")
+    end
+
+    it "has a placeholder thumbnail when nothing is approved" do
+      playlist = iv_playlist([11_i64])
+      playlist.thumbnail_id = "unapproved1"
+      playlist = RM.restrict_playlist(playlist, approval) { |_| [] of Int64 }
+      thumbnail = playlist.thumbnail { |_| raise "not called" }
+      expect(thumbnail).to eq("/vi/-----------/mqdefault.jpg")
+    end
+
+    it "keeps the thumbnails of unrestricted requesters" do
+      playlist = iv_playlist([11_i64, 22_i64])
+      playlist = RM.restrict_playlist(playlist, nil) { |_| raise "not called" }
+      requested = [] of Array(String)?
+      thumbnail = playlist.thumbnail do |channels|
+        requested << channels
+        "unapproved1"
+      end
+      expect(requested).to eq([nil])
+      expect(thumbnail).to eq("/vi/unapproved1/mqdefault.jpg")
+
+      empty = iv_playlist([] of Int64)
+      expect(empty.thumbnail { |_| nil }).to eq("/vi/-----------/mqdefault.jpg")
+    end
   end
 
   context "subscription feed" do

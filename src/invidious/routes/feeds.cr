@@ -28,6 +28,13 @@ module Invidious::Routes::Feeds
       item
     end
 
+    # Restricted mode: the cards (thumbnail, video count) only reflect the
+    # videos of approved channels
+    if approval = Invidious::RestrictedMode.approval(env)
+      items_created.map! { |item| Invidious::RestrictedMode.restrict_playlist(item, approval) }
+      items_saved.map! { |item| Invidious::RestrictedMode.restrict_playlist(item, approval) }
+    end
+
     templated "feeds/playlists"
   end
 
