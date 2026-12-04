@@ -122,6 +122,9 @@ module Invidious::Routes::API::V1::Channels
               related_channels = [] of SearchChannel
             end
 
+            # Restricted mode: only list approved channels
+            related_channels = Invidious::RestrictedMode.filter_ucid(related_channels, Invidious::RestrictedMode.approval(env))
+
             related_channels.each do |related_channel|
               related_channel.to_json(locale, json)
             end

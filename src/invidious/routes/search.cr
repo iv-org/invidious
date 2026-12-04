@@ -62,13 +62,20 @@ module Invidious::Routes::Search
     # When YouTube search is disabled, search locally within the
     # user's subscriptions and playlists instead.
     if search_disabled
-      user = env.get?("user")
-      if !user
+      user = env.get?("user").try &.as(User)
+      approval = Invidious::RestrictedMode.approval(env)
+
+      if !user && !approval
         return Errors.error_template(403, "search_subscriptions_login_required")
       end
 
       begin
-        items = Invidious::Search::Processors.subscriptions_and_playlists(query, user.as(User))
+        if approval
+          # Restricted mode: only the channels approved by an administrator
+          items = Invidious::Search::Processors.approved_channels(query, approval.channels.to_a, user)
+        else
+          items = Invidious::Search::Processors.subscriptions_and_playlists(query, user.not_nil!)
+        end
       rescue ex
         return Errors.error_template(500, ex)
       end

@@ -8,7 +8,15 @@
 <form class="pure-form" action="/search" method="get">
 <% end %>
 	<fieldset>
-		<% search_placeholder = CONFIG.page_enabled?("search") ? I18n.translate(locale, "search") : I18n.translate(locale, "search_subscriptions_placeholder") %>
+		<%
+			search_placeholder = if CONFIG.page_enabled?("search")
+				I18n.translate(locale, "search")
+			elsif Invidious::RestrictedMode.approval(env)
+				I18n.translate(locale, "search_restricted_mode_placeholder")
+			else
+				I18n.translate(locale, "search_subscriptions_placeholder")
+			end
+		%>
 		<input type="search" id="searchbox" autocorrect="off"
 		autocapitalize="none" spellcheck="false" <% if autofocus %>autofocus<% end %>
 		name="q" placeholder="<%= search_placeholder %>"

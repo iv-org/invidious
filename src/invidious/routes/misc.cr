@@ -6,7 +6,16 @@ module Invidious::Routes::Misc
     locale = preferences.locale
     user = env.get? "user"
 
-    case preferences.default_home
+    default_home = preferences.default_home
+    default_home = "Popular" if !user && {"Subscriptions", "Playlists"}.includes?(default_home)
+
+    # Don't redirect to a page that has been disabled by the administrator
+    if (default_home == "Popular" && !CONFIG.page_enabled?("popular")) ||
+       (default_home == "Trending" && !CONFIG.page_enabled?("trending"))
+      default_home = user ? "Subscriptions" : ""
+    end
+
+    case default_home
     when "Popular"
       env.redirect "/feed/popular"
     when "Trending"

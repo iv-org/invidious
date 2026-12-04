@@ -451,6 +451,7 @@ class Config
     if self.popular_enabled_present
       log_io.puts "Warning: `popular_enabled` has been deprecated and replaced by the `pages_enabled` config"
       log_io.puts "If both are set `pages_enabled` will take precedence over `popular_enabled`"
+      log_io.flush
 
       # Only use popular_enabled value when pages_enabled is unset
       if !self.pages_enabled_present

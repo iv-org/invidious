@@ -13,6 +13,20 @@ module Invidious::Routes::BeforeAll
 
   private COMPANION_CSP = CompanionCSP.new
 
+  # Routes that don't need the user session (mostly media proxies)
+  private MEDIA_ROUTES = {
+    "/sb/",
+    "/vi/",
+    "/s_p/",
+    "/yts/",
+    "/ggpht/",
+    "/api/manifest/",
+    "/videoplayback",
+    "/latest_version",
+    "/download",
+    "/companion/",
+  }
+
   def self.handle(env)
     preferences = Preferences.from_json("{}")
 
@@ -69,18 +83,10 @@ module Invidious::Routes::BeforeAll
       env.response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     end
 
-    return if {
-                "/sb/",
-                "/vi/",
-                "/s_p/",
-                "/yts/",
-                "/ggpht/",
-                "/api/manifest/",
-                "/videoplayback",
-                "/latest_version",
-                "/download",
-                "/companion/",
-              }.any? { |r| env.request.resource.starts_with? r }
+    if MEDIA_ROUTES.any? { |r| env.request.resource.starts_with? r }
+      check_media_route(env)
+      return
+    end
 
     if env.request.cookies.has_key? "SID"
       sid = env.request.cookies["SID"].value
@@ -172,46 +178,29 @@ module Invidious::Routes::BeforeAll
         env.response.content_type = "application/json"
         env.set "halted_body", {error: "Administrator has disabled this endpoint."}.to_json
       else
-        preferences = env.get("preferences").as(Preferences)
-        locale = preferences.locale
-        dark_mode = preferences.dark_mode
-        theme_class = dark_mode.blank? ? "no" : dark_mode
-        error_message = I18n.translate(locale, "#{page_key}_page_disabled")
-
+        env.set "halted_body", Errors.error_template_helper(env, 403, "#{page_key}_page_disabled")
         env.response.content_type = "text/html"
-        env.set "halted_body", <<-HTML
-        <!DOCTYPE html>
-        <html lang="#{locale}">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>Error - Invidious</title>
-          <link rel="stylesheet" href="/css/pure-min.css">
-          <link rel="stylesheet" href="/css/grids-responsive-min.css">
-          <link rel="stylesheet" href="/css/ionicons.min.css">
-          <link rel="stylesheet" href="/css/default.css">
-        </head>
-        <body class="#{theme_class}-theme">
-          <div class="pure-g">
-            <div class="pure-u-1 pure-u-xl-20-24" id="contents">
-              <div class="pure-g navbar h-box">
-                <div class="pure-u-1 pure-u-md-16-24">
-                  <a href="/" class="index-link pure-menu-heading">Invidious</a>
-                </div>
-              </div>
-              <div class="h-box" style="margin-top: 2em;">
-                <p>#{error_message}</p>
-                <p><a href="/">← #{I18n.translate(locale, "Back")}</a></p>
-              </div>
-            </div>
-          </div>
-        </body>
-        </html>
-        HTML
       end
 
       env.set "halted_status", 403
       return
+    end
+
+    # Restricted ("family") mode: only channels approved by an
+    # administrator can be browsed, searched and watched.
+    Invidious::RestrictedMode.check(env) { env.get?("user").try &.as(User) }
+  end
+
+  # Media routes skip the session lookup above for performance reasons.
+  # In restricted mode, the ones that are bound to a video ID still need
+  # to be checked (administrators are exempt, hence the session lookup,
+  # which only happens for the requests that are checked).
+  private def check_media_route(env) : Bool
+    return Invidious::RestrictedMode.check(env) do
+      sid = env.request.cookies["SID"]?.try &.value
+      if sid && !sid.starts_with?("v1:")
+        Database::SessionIDs.select_email(sid).try { |email| Database::Users.select(email: email) }
+      end
     end
   end
 end

@@ -131,6 +131,12 @@ module Invidious::Routes::API::V1::Authenticated
 
     videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
 
+    # Restricted mode: only show the channels approved by an administrator
+    if approval = Invidious::RestrictedMode.approval(env)
+      videos = Invidious::RestrictedMode.filter_ucid(videos, approval)
+      notifications = Invidious::RestrictedMode.filter_ucid(notifications, approval)
+    end
+
     JSON.build do |json|
       json.object do
         json.field "notifications" do
@@ -200,6 +206,8 @@ module Invidious::Routes::API::V1::Authenticated
     user = env.get("user").as(User)
 
     playlists = Invidious::Database::Playlists.select_all(author: user.email)
+    approval = Invidious::RestrictedMode.approval(env)
+    playlists.map! { |playlist| Invidious::RestrictedMode.restrict_playlist(playlist, approval) }
 
     JSON.build do |json|
       json.array do

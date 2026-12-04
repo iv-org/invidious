@@ -54,6 +54,9 @@ module Invidious::Routes::Watch
       return Errors.error_template(500, ex)
     end
 
+    # Restricted mode: drop recommendations of channels that aren't approved
+    Invidious::RestrictedMode.prune_video!(video, Invidious::RestrictedMode.approval(env))
+
     if preferences.annotations_subscribed &&
        subscriptions.includes?(video.ucid) &&
        (env.params.query["iv_load_policy"]? || "1") == "1"

@@ -133,6 +133,16 @@ module Invidious::Database::ChannelVideos
     return PG_DB.query_all(request, ids, as: ChannelVideo)
   end
 
+  def select_ucid(id : String) : String?
+    request = <<-SQL
+      SELECT ucid FROM channel_videos
+      WHERE id = $1
+      LIMIT 1
+      SQL
+
+    return PG_DB.query_one?(request, id, as: String)
+  end
+
   def select_notfications(ucid : String, since : Time) : Array(ChannelVideo)
     request = <<-SQL
       SELECT * FROM channel_videos

@@ -225,4 +225,18 @@ module Invidious::Database::Users
 
     return PG_DB.query_one(request, user.email, as: Array(String))
   end
+
+  # Union of the subscriptions of the given accounts (used by the
+  # restricted mode to compute the channels approved by administrators).
+  def select_subscriptions_union(emails : Array(String)) : Array(String)
+    return [] of String if emails.empty?
+
+    request = <<-SQL
+      SELECT DISTINCT UNNEST(subscriptions)
+      FROM users
+      WHERE email = ANY($1)
+      SQL
+
+    return PG_DB.query_all(request, emails, as: String)
+  end
 end

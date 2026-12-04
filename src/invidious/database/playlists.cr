@@ -216,7 +216,20 @@ module Invidious::Database::PlaylistVideos
   #  Select
   # -------------------
 
-  def select(plid : String, index : VideoIndex, offset, limit = 100) : Array(PlaylistVideo)
+  def select(plid : String, index : VideoIndex, offset, limit = 100, ucids : Array(String)? = nil) : Array(PlaylistVideo)
+    if ucids
+      # Only the videos of the given channels (restricted mode)
+      request = <<-SQL
+        SELECT * FROM playlist_videos
+        WHERE plid = $1 AND ucid = ANY($5)
+        ORDER BY array_position($2, index)
+        LIMIT $3
+        OFFSET $4
+        SQL
+
+      return PG_DB.query_all(request, plid, index, limit, offset, ucids, as: PlaylistVideo)
+    end
+
     request = <<-SQL
       SELECT * FROM playlist_videos
       WHERE plid = $1

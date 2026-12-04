@@ -205,6 +205,14 @@ if CONFIG.page_enabled?("popular")
   Invidious::Jobs.register Invidious::Jobs::PullPopularVideosJob.new(PG_DB)
 end
 
+if Invidious::RestrictedMode.active?
+  puts "Restricted mode: popular, trending and search are disabled. Only channels " \
+       "subscribed to by the administrators (#{CONFIG.admins.size} configured) can be " \
+       "browsed, searched and watched by other users."
+  puts "Restricted mode: WARNING: no administrator configured, nothing can be watched." if CONFIG.admins.empty?
+  STDOUT.flush
+end
+
 NOTIFICATION_CHANNEL = ::Channel(VideoNotification).new(32)
 CONNECTION_CHANNEL   = ::Channel({Bool, ::Channel(PQ::Notification)}).new(32)
 Invidious::Jobs.register Invidious::Jobs::NotificationJob.new(NOTIFICATION_CHANNEL, CONNECTION_CHANNEL, CONFIG.database_url)
@@ -264,6 +272,7 @@ add_handler DenyFrame.new
 add_context_storage_type(Array(String))
 add_context_storage_type(Preferences)
 add_context_storage_type(Invidious::User)
+add_context_storage_type(Invidious::RestrictedMode::Approval)
 
 Kemal.config.logger = LOGGER
 Kemal.config.app_name = "Invidious"

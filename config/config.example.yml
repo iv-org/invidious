@@ -320,7 +320,72 @@ https_only: false
 # -----------------------------
 
 ##
-## Enable/Disable specific pages on the main page.
+## Enable/Disable specific pages.
+##
+##  - popular: the "Popular" feed (/feed/popular, /api/v1/popular)
+##  - trending: the "Trending" feed (/feed/trending, /api/v1/trending)
+##  - search: YouTube search (/api/v1/search, suggestions, hashtags,
+##    and the YouTube results of /search and /add_playlist_items).
+##    When disabled, /search only searches the subscriptions and
+##    playlists of the logged in user.
+##
+## Accepted values: true, false (for each key)
+## Default: trending: false, popular: true, search: true
+##
+## The deprecated `popular_enabled` option is still honored when
+## `pages_enabled` is not set. If both are set, `pages_enabled` takes
+## precedence (a deprecation warning is printed on startup).
+##
+## Restricted ("family") mode
+## --------------------------
+##
+## When popular, trending AND search are all disabled, the instance runs
+## in restricted mode: every user that is not listed in `admins` (this
+## includes anonymous visitors and API clients) can only browse, search
+## and watch the channels approved by an administrator.
+##
+## The approved channels are the subscriptions of the `admins` accounts.
+## To curate them, log in with an administrator account and subscribe to
+## (or unsubscribe from) channels with the usual subscribe button, the
+## subscription manager or the subscriptions import of that account.
+## Administrators are not restricted, so they can review a channel
+## before approving it. Other accounts (e.g. a child's account) can not
+## change the approved set:
+##
+##  - videos (watch, embed, API, captions, comments, DASH manifest,
+##    /latest_version, downloads, companion stream URLs) and channels
+##    (pages, API, RSS, posts) that are not approved are refused (403),
+##  - recommendations, subscription feeds, notifications, playlists
+##    created on this instance and the local search only list approved
+##    channels,
+##  - YouTube playlists, mixes, channel playlist/podcast/release/course/
+##    show/channel tabs, the notification stream and data imports are
+##    refused,
+##  - subscribing is limited to approved channels.
+##
+## Recommended setup: create the administrator account(s) first, list
+## them in `admins`, then disable the three pages below. While
+## restricted mode is active, registering an account named after an
+## administrator is refused. Consider `registration_enabled: false` and
+## create the children's accounts yourself.
+##
+## Limits: thumbnails and other images (/vi/, /ggpht/, /sb/, ...) and
+## already signed stream URLs (/videoplayback, HLS manifests) are
+## passed through without checks; they can only be obtained from the
+## checked endpoints above. When Invidious companion is used, enable its
+## `verify_requests` option (SERVER_VERIFY_REQUESTS=true) so that it only
+## serves videos for which Invidious signed a `check` parameter, which
+## Invidious only does on the checked pages. Restricted mode is an
+## application level control, not a network filter.
+##
+## Example (restricted mode):
+##
+##   admins: ["parent"]
+##   registration_enabled: false
+##   pages_enabled:
+##     popular: false
+##     trending: false
+##     search: false
 ##
 #pages_enabled:
 #  trending: false

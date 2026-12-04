@@ -93,6 +93,12 @@ module Invidious::Routes::Feeds
 
     videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
 
+    # Restricted mode: only show the channels approved by an administrator
+    if approval = Invidious::RestrictedMode.approval(env)
+      videos = Invidious::RestrictedMode.filter_ucid(videos, approval)
+      notifications = Invidious::RestrictedMode.filter_ucid(notifications, approval)
+    end
+
     if CONFIG.enable_user_notifications
       # "updated" here is used for delivering new notifications, so if
       # we know a user has looked at their feed e.g. in the past 10 minutes,
@@ -252,6 +258,12 @@ module Invidious::Routes::Feeds
 
     videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
 
+    # Restricted mode: only show the channels approved by an administrator
+    if approval = Invidious::RestrictedMode.approval(env, user)
+      videos = Invidious::RestrictedMode.filter_ucid(videos, approval)
+      notifications = Invidious::RestrictedMode.filter_ucid(notifications, approval)
+    end
+
     XML.build(indent: "  ", encoding: "UTF-8") do |xml|
       xml.element("feed", "xmlns:yt": "http://www.youtube.com/xml/schemas/2015",
         "xmlns:media": "http://search.yahoo.com/mrss/", xmlns: "http://www.w3.org/2005/Atom",
@@ -281,6 +293,7 @@ module Invidious::Routes::Feeds
 
     if plid.starts_with? "IV"
       if playlist = Invidious::Database::Playlists.select(id: plid)
+        playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
         videos = Invidious::Playlists::Playlists.get_playlist_videos(playlist, offset: 0)
 
         user = env.get?("user").try &.as(User)

@@ -162,6 +162,8 @@ module Invidious::Routes::Playlists
       return env.redirect referer
     end
 
+    playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
+
     begin
       items = Invidious::Playlists::Playlists.get_playlist_videos(playlist, offset: (page - 1) * 100)
     rescue
@@ -254,7 +256,13 @@ module Invidious::Routes::Playlists
 
     begin
       query = Invidious::Search::Query.new(env.params.query, :playlist, region)
-      items = query.process.select(SearchVideo).map(&.as(SearchVideo))
+
+      # This page searches YouTube: honor the search page toggle
+      if CONFIG.page_enabled?("search")
+        items = query.process.select(SearchVideo).map(&.as(SearchVideo))
+      else
+        items = [] of SearchVideo
+      end
     rescue
       items = [] of SearchVideo
     end
@@ -415,6 +423,8 @@ module Invidious::Routes::Playlists
     rescue ex
       return Errors.error_template(500, ex)
     end
+
+    playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
 
     if playlist.is_a? InvidiousPlaylist
       page_count = (playlist.video_count / 100).to_i

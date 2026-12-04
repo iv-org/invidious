@@ -182,6 +182,10 @@ struct InvidiousPlaylist
   @[DB::Field(ignore: true)]
   property thumbnail_id : String?
 
+  # Restricted mode: when set, only videos from these channels are listed
+  @[DB::Field(ignore: true)]
+  property approved_channels : Array(String)? = nil
+
   module PlaylistPrivacyConverter
     def self.from_rs(rs)
       return PlaylistPrivacy.parse(String.new(rs.read(Slice(UInt8))))
@@ -462,7 +466,7 @@ module Invidious::Playlists::Playlists
     end
 
     if playlist.is_a? InvidiousPlaylist
-      Invidious::Database::PlaylistVideos.select(playlist.id, playlist.index, offset, limit: 100)
+      Invidious::Database::PlaylistVideos.select(playlist.id, playlist.index, offset, limit: 100, ucids: playlist.approved_channels)
     else
       if video_id
         initial_data = YoutubeAPI.next({

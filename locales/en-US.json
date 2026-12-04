@@ -520,5 +520,10 @@
     "search_subscriptions_no_results": "No results found in your subscriptions or playlists.",
     "search_subscriptions_no_results_hint": "Try a different search term, or make sure the channel is in your subscriptions.",
     "preferences_trending_enabled_label": "Trending enabled: ",
-    "preferences_search_enabled_label": "Search enabled: "
+    "preferences_search_enabled_label": "Search enabled: ",
+    "restricted_mode_denied": "This content is not available on this instance. Ask the administrator to approve the channel.",
+    "restricted_mode_admin_registration": "This account name is reserved for the administrator.",
+    "search_restricted_mode_placeholder": "Search approved channels...",
+    "search_restricted_mode_hint": "Search within the channels approved by the administrator.",
+    "search_restricted_mode_notice": "Searching within the channels approved by the administrator only."
 }
