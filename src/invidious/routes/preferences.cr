@@ -81,12 +81,14 @@ module Invidious::Routes::PreferencesRoute
     quality_dash = env.params.body["quality_dash"]?.try &.as(String)
     quality_dash ||= CONFIG.default_user_preferences.quality_dash
 
+    # The form has no SABR fields when DASH is disabled: keep the saved ones then
+    saved_preferences = env.get("preferences").as(Preferences)
     quality_sabr = env.params.body["quality_sabr"]?.try &.as(String)
-    quality_sabr ||= CONFIG.default_user_preferences.quality_sabr
+    quality_sabr ||= saved_preferences.quality_sabr
     quality_sabr = CONFIG.default_user_preferences.quality_sabr if !Invidious::Videos::SABR_CODECS.includes?(quality_sabr)
 
     quality_sabr_resolution = env.params.body["quality_sabr_resolution"]?.try &.as(String)
-    quality_sabr_resolution ||= CONFIG.default_user_preferences.quality_sabr_resolution
+    quality_sabr_resolution ||= saved_preferences.quality_sabr_resolution
     if !Invidious::Videos::SABR_RESOLUTIONS.includes?(quality_sabr_resolution)
       quality_sabr_resolution = CONFIG.default_user_preferences.quality_sabr_resolution
     end
