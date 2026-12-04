@@ -6,15 +6,9 @@ RELEASE  := 1
 STATIC   := 0
 
 NO_DBG_SYMBOLS := 0
-
-# Enable multi-threading.
-# Warning: Experimental feature!!
-# invidious is not stable when MT is enabled.
-MT := 0
-
+SKIP_VERSION_CHECK := 0
 
 FLAGS ?=
-
 
 ifeq ($(RELEASE), 1)
   FLAGS += --release
@@ -23,11 +17,6 @@ endif
 ifeq ($(STATIC), 1)
   FLAGS += --static
 endif
-
-ifeq ($(MT), 1)
-  FLAGS += -Dpreview_mt
-endif
-
 
 ifeq ($(NO_DBG_SYMBOLS), 1)
   FLAGS += --no-debug
@@ -39,6 +28,9 @@ ifeq ($(API_ONLY), 1)
   FLAGS += -Dapi_only
 endif
 
+ifeq ($(SKIP_VERSION_CHECK), 1)
+  FLAGS += -Dskip_version_check
+endif
 
 # -----------------------
 #  Main
@@ -67,7 +59,7 @@ format:
 	crystal tool format
 
 test:
-	crystal spec
+	crystal spec -v
 
 verify:
 	crystal build src/invidious.cr -Dskip_videojs_download \
@@ -115,11 +107,12 @@ help:
 	@echo ""
 	@echo "Build options available for this Makefile:"
 	@echo ""
-	@echo "  RELEASE          Make a release build            (Default: 1)"
-	@echo "  STATIC           Link libraries statically       (Default: 0)"
+	@echo "  RELEASE              Make a release build                     (Default: 1)"
+	@echo "  STATIC               Link libraries statically                (Default: 0)"
 	@echo ""
-	@echo "  API_ONLY         Build invidious without a GUI   (Default: 0)"
-	@echo "  NO_DBG_SYMBOLS   Strip debug symbols             (Default: 0)"
+	@echo "  API_ONLY             Build invidious without a GUI            (Default: 0)"
+	@echo "  NO_DBG_SYMBOLS       Strip debug symbols                      (Default: 0)"
+	@echo "  SKIP_VERSION_CHECK   Skips the Crystal compiler version check (Default: 0)"
 
 
 

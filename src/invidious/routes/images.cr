@@ -15,7 +15,7 @@ module Invidious::Routes::Images
       GGPHT_POOL.client &.get(url, headers) do |resp|
         return self.proxy_image(env, resp)
       end
-    rescue ex
+    rescue
     end
   end
 
@@ -46,12 +46,12 @@ module Invidious::Routes::Images
         env.response.headers["Connection"] = "close"
         return self.proxy_image(env, resp)
       end
-    rescue ex
+    rescue
     end
   end
 
   # ??? maybe also for storyboards?
-  def self.s_p_image(env)
+  def self.s_p_image(env, authority = "i9")
     id = env.params.url["id"]
     name = env.params.url["name"]
     url = env.request.resource
@@ -65,11 +65,21 @@ module Invidious::Routes::Images
     end
 
     begin
-      get_ytimg_pool("i9").client &.get(url, headers) do |resp|
+      get_ytimg_pool(authority).client &.get(url, headers) do |resp|
         return self.proxy_image(env, resp)
       end
-    rescue ex
+    rescue
     end
+  end
+
+  # Both pl_c and tvfilm_banner use the same logic used in s_p_image(env)
+  # just with a different authority ("i").
+  def self.pl_c_image(env)
+    self.s_p_image(env, "i")
+  end
+
+  def self.tvfilm_banner_image(env)
+    self.s_p_image(env, "i")
   end
 
   def self.yts_image(env)
@@ -96,9 +106,9 @@ module Invidious::Routes::Images
           break
         end
 
-        Helpers.proxy_file(response, env)
+        Invidious::Helpers.proxy_file(response, env)
       end
-    rescue ex
+    rescue
     end
   end
 
@@ -130,7 +140,7 @@ module Invidious::Routes::Images
       get_ytimg_pool("i").client &.get(url, headers) do |resp|
         return self.proxy_image(env, resp)
       end
-    rescue ex
+    rescue
     end
   end
 
@@ -144,10 +154,6 @@ module Invidious::Routes::Images
 
     env.response.headers["Access-Control-Allow-Origin"] = "*"
 
-    if response.status_code >= 300
-      return env.response.headers.delete("Transfer-Encoding")
-    end
-
-    return Helpers.proxy_file(response, env)
+    return Invidious::Helpers.proxy_file(response, env)
   end
 end

@@ -24,6 +24,10 @@ on:
       - .github/ISSUE_TEMPLATE/*
       - kubernetes/**
 
+      # Nix development files that are not used here.
+      - .envrc
+      - "nix/**"
+
 jobs:
   build:
 
@@ -38,19 +42,20 @@ jobs:
       matrix:
         stable: [true]
         crystal:
-          - 1.14.1
           - 1.15.1
           - 1.16.3
           - 1.17.1
           - 1.18.2
           - 1.19.2
-          - 1.20.2
+          - 1.20.3
+          - 1.21.1
+          - 1.22.3
         include:
           - crystal: nightly
             stable: false
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
@@ -60,12 +65,12 @@ jobs:
         shell: bash
 
       - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1.9.2
+        uses: crystal-lang/install-crystal@v1.10.0
         with:
           crystal: ${{ matrix.crystal }}
 
       - name: Cache Shards
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ./lib
@@ -75,11 +80,11 @@ jobs:
       - name: Install Shards
         run: |
           if ! shards check; then
-            shards install
+            shards install --skip-postinstall --skip-executables
           fi
 
       - name: Run tests
-        run: crystal spec
+        run: crystal spec -v
 
       - name: Build
         run: crystal build --warnings all --error-on-warnings --stats --time --progress --error-trace src/invidious.cr
@@ -98,7 +103,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Build Docker
         run: docker compose build
@@ -126,22 +131,21 @@ jobs:
     continue-on-error: true
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
       - name: Install Crystal
         id: lint_step_install_crystal
-        uses: crystal-lang/install-crystal@v1.9.2
+        uses: crystal-lang/install-crystal@v1.10.0
         with:
-          crystal: latest
+          crystal: 1.22.3
 
       - name: Cache Shards
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ./lib
-            ./bin
           key: shards-${{ hashFiles('shard.lock') }}-${{ steps.lint_step_install_crystal.outputs.crystal }}
 
       - name: Install Shards
@@ -159,4 +163,4 @@ jobs:
           fi
 
       - name: Run Ameba linter
-        run: bin/ameba
+        uses: crystal-ameba/github-action@v1

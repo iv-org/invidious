@@ -152,6 +152,26 @@ db:
 domain:
 
 ##
+## List of alternative domains where the invidious instance is being served.
+## This needs to be set in order to be able to login and update user preferences
+## when using a domain that is not the same as the `domain` configuration,
+## like a .`onion` address, `.i2p` address, `.b32.i2p` address, etc.
+##
+## It will detect the alternative domain trough the `X-Forwarded-Host` header.
+## https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-Host
+##
+## Accepted values: a list of fully qualified domain names (FQDN)
+## Default: <none>
+##
+## Example:
+## alternative_domains:
+##   - invidious.example.com
+##   - inv.example.com
+##   - videos.example.com
+##
+alternative_domains:
+
+##
 ## Tell Invidious that it is behind a proxy that provides only
 ## HTTPS, so all links must use the https:// scheme. This
 ## setting MUST be set to true if invidious is behind a
@@ -185,7 +205,6 @@ https_only: false
 #  path: /tmp/invidious.sock
 #  permissions: 777
 
-
 # -----------------------------
 #  Network (outbound)
 # -----------------------------
@@ -208,7 +227,6 @@ https_only: false
 ##
 #pool_size: 100
 
-
 ##
 ## Additional cookies to be sent when requesting the youtube API.
 ##
@@ -229,20 +247,26 @@ https_only: false
 #force_resolve:
 
 ##
-## Configuration for using a HTTP proxy
-## If unset, then no HTTP proxy will be used.
-## Proxy type supported: HTTP, HTTPS
+## Configuration for using an outbound proxy.
+## If unset, then no proxy will be used.
+##
+## The 'type' field selects the proxy protocol:
+##   - "http"    : HTTP CONNECT proxy (default when 'type' is omitted)
+##   - "socks5"  : SOCKS5 proxy (target hostnames are resolved by the proxy)
+##   - "socks5h" : alias for "socks5"
+##
+## 'user' and 'password' are optional (leave empty for an unauthenticated proxy).
 ##
 ## This is not used for loading the video streams from YouTube servers (circumvent YouTube restrictions)
 ## Please instead configure the proxy in Invidious companion:
 ## https://github.com/iv-org/invidious-companion/blob/master/config/config.example.toml
 ##
 #http_proxy:
+#  type: http
 #  user:
 #  password:
 #  host:
 #  port:
-
 
 ##
 ## Use Innertube's transcripts API instead of timedtext for closed captions
@@ -324,7 +348,6 @@ https_only: false
 ## Default: false
 ##
 #statistics_enabled: false
-
 
 # -----------------------------
 #  Users and accounts
@@ -437,12 +460,25 @@ full_refresh: false
 ##
 feed_threads: 1
 
+##
+## Setting to disable easy to abuse API endpoints that can
+## be spammed and therefore blocking your Invidious instance.
+##
+## Useful for public instance maintainers.
+##
+## Notes: The following API endpoints will be disabled:
+##  - /api/v1/videos
+##  - /api/v1/clips
+##  - /api/v1/transcripts
+##
+## Accepted values: true, false
+## Default: false
+##
+disable_abusable_api: false
 
 jobs:
-
   ## Options for the database cleaning job
   clear_expired_items:
-
     ## Enable/Disable job
     ##
     ## Accepted values: true, false
@@ -452,7 +488,6 @@ jobs:
 
   ## Options for the channels updater job
   refresh_channels:
-
     ## Enable/Disable job
     ##
     ## Accepted values: true, false
@@ -462,14 +497,12 @@ jobs:
 
   ## Options for the RSS feeds updater job
   refresh_feeds:
-
     ## Enable/Disable job
     ##
     ## Accepted values: true, false
     ## Default: true
     ##
     enable: true
-
 
 # -----------------------------
 #  Miscellaneous
@@ -483,6 +516,16 @@ jobs:
 ## Default: <none>
 ##
 #banner:
+
+##
+## Custom footer displayed on the bottom of every page.
+## Similar to the banner option but at the bottom of the page
+## Useful for putting contact info of a/the maintainer for example.
+##
+## Accepted values: any string. HTML is accepted.
+## Default: <none>
+##
+#footer:
 
 ##
 ## Subscribe to channels using PubSubHub (Google PubSubHubbub service).
@@ -567,6 +610,27 @@ hmac_key: "CHANGE_ME!!"
 ## connection to the instance or after clearing the
 ## browser's cookies).
 ##
+
+#########################################
+#
+#  VideoJS Settings
+#
+#########################################
+
+videojs:
+  ## Change goal buffer length
+  ##
+  ## Accepted values: a positive integer OR null
+  ## Default: 30
+  ##
+  goal_buffer_length: 30
+
+  ## Change max goal buffer length
+  ##
+  ## Accepted values: a positive integer OR null
+  ## Default: 60
+  ##
+  max_goal_buffer_length: 60
 
 default_user_preferences:
 
@@ -669,7 +733,6 @@ default_user_preferences:
   ##
   #captions: ["", "", ""]
 
-
   # -----------------------------
   #  Interface
   # -----------------------------
@@ -748,7 +811,7 @@ default_user_preferences:
   ## Type of comments to display below video.
   ##
   ## Accepted values: a two-entries array.
-  ## Each entry can be one of: "youtube", "reddit", ""
+  ## Each entry can be one of: "youtube", ""
   ##
   ## Default: ["youtube", ""]
   ##
@@ -770,7 +833,6 @@ default_user_preferences:
   ## Default: true
   ##
   #related_videos: true
-
 
   # -----------------------------
   #  Video player behavior
@@ -835,7 +897,6 @@ default_user_preferences:
   ##
   #video_loop: false
 
-
   # -----------------------------
   #  Video playback settings
   # -----------------------------
@@ -843,7 +904,7 @@ default_user_preferences:
   ##
   ## Default video quality.
   ##
-  ## Accepted values: dash, hd720, medium, small
+  ## Accepted values: dash, medium, small
   ## Default: dash
   ##
   #quality: dash
@@ -946,7 +1007,6 @@ default_user_preferences:
   ## Default: published
   ##
   #sort: published
-
 
   # -----------------------------
   #  Miscellaneous

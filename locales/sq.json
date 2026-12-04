@@ -54,7 +54,6 @@
     "preferences_speed_label": "Shpejtësi parazgjedhje: ",
     "preferences_quality_label": "Cilësi e parapëlqyer për videot: ",
     "preferences_quality_option_dash": "DASH (cilësi që përshtatet)",
-    "preferences_quality_option_hd720": "HD720",
     "preferences_quality_option_medium": "Mesatare",
     "preferences_quality_option_small": "E ulët",
     "preferences_quality_dash_label": "Cilësi DASH e parapëlqyer për videot: ",
@@ -73,7 +72,6 @@
     "preferences_volume_label": "Volum lojtësi: ",
     "preferences_comments_label": "Komente parazgjedhje: ",
     "youtube": "YouTube",
-    "reddit": "Reddit",
     "invidious": "Invidious",
     "preferences_captions_label": "Titra parazgjedhje: ",
     "preferences_extend_desc_label": "Zgjero automatikisht përshkrimin e videos: ",
@@ -341,12 +339,10 @@
     "preferences_category_visual": "Parapëlqime pamore",
     "preferences_region_label": "Vend lënde: ",
     "View YouTube comments": "Shihni komente Youtube",
-    "View more comments on Reddit": "Shihni më tepër komente në Reddit",
     "View `x` comments": {
         "([^.,0-9]|^)1([^.,0-9]|$)": "Shihni `x` koment",
         "": "Shihni `x` komente"
     },
-    "View Reddit comments": "Shihni komente Reddit",
     "Hide replies": "Fshihi përgjigjet",
     "Show replies": "Shfaq përgjigje",
     "Incorrect password": "Fjalëkalim i pasaktë",
@@ -496,5 +492,14 @@
     "toggle_theme": "Ndërroni Temë",
     "channel_tab_courses_label": "Kurse",
     "channel_tab_posts_label": "Postime",
-    "First page": "Faqja e parë"
+    "First page": "Faqja e parë",
+    "preferences_default_playlist": "Luajlistë parazgjedhje: ",
+    "preferences_default_playlist_none": "S’ka të caktuar luajlistë parazgjedhje",
+    "timeline_parse_error_placeholder_heading": "S’arrihet të analizohet objekti",
+    "timeline_parse_error_placeholder_message": "Invidious-i hasi një gabim teksa rrekej të analizonte këtë objekt. Për më tepër hollësi, shihni më poshtë:",
+    "timeline_parse_error_show_technical_details": "Shfaq hollësi teknike",
+    "Livestreams": "Transmetime të drejtpërdrejta",
+    "preferences_search_privacy_label": "Privatësi kërkimesh: ",
+    "preferences_search_privacy_description": "Aktivizimi i këtij parapëlqimi do të pengojë ruajtjen e termave tuaj të kërkimeve në historikun e shfletuesit tuaj.",
+    "dmca_content": "Kjo video s’mund të shkarkohet në këtë instancë, për shkak të një letre rreth cenimi DMCA/të drejtash kopjimi dërguar përgjegjësit të instancës."
 }

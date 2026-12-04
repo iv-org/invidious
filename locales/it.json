@@ -64,7 +64,6 @@
     "preferences_volume_label": "Volume di riproduzione: ",
     "preferences_comments_label": "Origine dei commenti: ",
     "youtube": "YouTube",
-    "reddit": "Reddit",
     "preferences_captions_label": "Sottotitoli predefiniti: ",
     "Fallback captions: ": "Sottotitoli alternativi: ",
     "preferences_related_videos_label": "Mostra video correlati: ",
@@ -162,12 +161,10 @@
     "Premieres `x`": "In anteprima `x`",
     "Hi! Looks like you have JavaScript turned off. Click here to view comments, keep in mind they may take a bit longer to load.": "Ciao, Sembra che tu abbia disattivato JavaScript. Clicca qui per visualizzare i commenti, ma considera che il caricamento potrebbe richiedere più tempo.",
     "View YouTube comments": "Visualizza i commenti da YouTube",
-    "View more comments on Reddit": "Visualizza più commenti su Reddit",
     "View `x` comments": {
         "([^.,0-9]|^)1([^.,0-9]|$)": "Visualizza `x` commento",
         "": "Visualizza `x` commenti"
     },
-    "View Reddit comments": "Visualizza i commenti da Reddit",
     "Hide replies": "Nascondi le risposte",
     "Show replies": "Mostra le risposte",
     "Incorrect password": "Password sbagliata",
@@ -393,7 +390,6 @@
     "preferences_quality_dash_option_worst": "Peggiore",
     "invidious": "Invidious",
     "preferences_quality_dash_label": "Qualità video DASH preferita: ",
-    "preferences_quality_option_hd720": "HD720",
     "preferences_quality_dash_option_auto": "Automatica",
     "videoinfo_watch_on_youTube": "Guarda su YouTube",
     "preferences_extend_desc_label": "Estendi automaticamente la descrizione del video: ",
@@ -440,7 +436,7 @@
     "crash_page_switch_instance": "provato a <a href=\"`x`\">usare un'altra istanza</a>",
     "crash_page_before_reporting": "Prima di segnalare un bug, assicurati di aver:",
     "crash_page_read_the_faq": "letto le <a href=\"`x`\">domande più frequenti (FAQ)</a>",
-    "crash_page_search_issue": "cercato tra <a href=\"`x`\"> i problemi esistenti su GitHub</a>",
+    "crash_page_search_issue": "cercato tra <a href=\"`x`\">i problemi esistenti su GitHub</a>",
     "crash_page_report_issue": "Se niente di tutto ciò ha aiutato, per favore <a href=\"`x`\">apri un nuovo problema su GitHub</a> (preferibilmente in inglese) e includi il seguente testo nel tuo messaggio (NON tradurre il testo):",
     "Popular enabled: ": "Popolare attivato: ",
     "English (United Kingdom)": "Inglese (Regno Unito)",
@@ -519,5 +515,13 @@
     "channel_tab_posts_label": "Post",
     "timeline_parse_error_show_technical_details": "Mostra i dettagli tecnici",
     "timeline_parse_error_placeholder_message": "Invidious ha riscontrato un errore tentando di leggere questo elemento. Per altre informazioni vedi di seguito:",
-    "timeline_parse_error_placeholder_heading": "Lettura elemento non riuscita"
+    "timeline_parse_error_placeholder_heading": "Lettura elemento non riuscita",
+    "preferences_default_playlist": "Playlist predefinita: ",
+    "preferences_default_playlist_none": "Nessuna playlist predefinita impostata",
+    "Livestreams": "Dirette",
+    "dmca_content": "Questo video non può essere scaricato su questa istanza a causa di una lettera di violazione DMCA/copyright inviata all'amministratore dell'istanza.",
+    "preferences_search_privacy_label": "Privacy di ricerca: ",
+    "preferences_search_privacy_description": "Attivare questa preferenza eviterà che le tue ricerche vengano salvate nella cronologia del browser.",
+    "comments_youtube_disabled_text": "I commenti di Youtube sono disattivati in questo video",
+    "comments_invidious_disabled_text": "I commenti sono nascosti secondo le preferenze dell'utente"
 }

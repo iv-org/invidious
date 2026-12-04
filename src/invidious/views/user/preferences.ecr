@@ -54,7 +54,7 @@
             <div class="pure-control-group">
                 <label for="quality"><%= I18n.translate(locale, "preferences_quality_label") %></label>
                 <select name="quality" id="quality">
-                    <% {"dash", "hd720", "medium", "small"}.each do |option| %>
+                    <% {"dash", "medium", "small"}.each do |option| %>
                         <% if !(option == "dash" && CONFIG.disabled?("dash")) %>
                             <option value="<%= option %>" <% if preferences.quality == option %> selected <% end %>><%= I18n.translate(locale, "preferences_quality_option_" + option) %></option>
                         <% end %>
@@ -83,7 +83,7 @@
                 <label for="comments[0]"><%= I18n.translate(locale, "preferences_comments_label") %></label>
                 <% preferences.comments.each_with_index do |comments, index| %>
                     <select name="comments[<%= index %>]" id="comments[<%= index %>]">
-                        <% {"", "youtube", "reddit"}.each do |option| %>
+                        <% {"", "youtube"}.each do |option| %>
                             <option value="<%= option %>" <% if preferences.comments[index] == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "none" : option) %></option>
                         <% end %>
                     </select>
@@ -183,18 +183,15 @@
             </div>
 
             <%
-                # Build feed options based on enabled pages
-                feed_options = [] of String
-                # Empty string represents Search page
-                feed_options << "" if CONFIG.page_enabled?("search")
+                # Build feed options based on enabled pages.
+                # The empty string represents the search page (or "none").
+                feed_options = [""] of String
                 feed_options << "Popular" if CONFIG.page_enabled?("popular")
                 feed_options << "Trending" if CONFIG.page_enabled?("trending")
                 if env.get?("user")
                     feed_options << "Subscriptions"
                     feed_options << "Playlists"
                 end
-                # Always add "none" option as fallback
-                feed_options << "<none>" if !feed_options.includes?("<none>")
             %>
 
             <div class="pure-control-group">
@@ -228,6 +225,12 @@
             <div class="pure-control-group">
                 <label for="automatic_instance_redirect"><%= I18n.translate(locale, "preferences_automatic_instance_redirect_label") %></label>
                 <input name="automatic_instance_redirect" id="automatic_instance_redirect" type="checkbox" <% if preferences.automatic_instance_redirect %>checked<% end %>>
+            </div>
+
+            <div class="pure-control-group">
+                <label for="search_privacy"><%= I18n.translate(locale, "preferences_search_privacy_label") %></label>
+                <input name="search_privacy" id="search_privacy" type="checkbox" <% if preferences.search_privacy %>checked<% end %>>
+                <span class="preference-description"><%= I18n.translate(locale, "preferences_search_privacy_description") %></span>
             </div>
 
             <% if env.get? "user" %>
@@ -311,7 +314,12 @@
 
                 <div class="pure-control-group">
                     <label for="popular_enabled"><%= I18n.translate(locale, "Popular enabled: ") %></label>
-                    <input name="popular_enabled" id="popular_enabled" type="checkbox" <% if CONFIG.popular_enabled %>checked<% end %>>
+                    <input name="popular_enabled" id="popular_enabled" type="checkbox" <% if CONFIG.page_enabled?("popular") %>checked<% end %>>
+                </div>
+
+                <div class="pure-control-group">
+                    <label for="trending_enabled"><%= I18n.translate(locale, "preferences_trending_enabled_label") %></label>
+                    <input name="trending_enabled" id="trending_enabled" type="checkbox" <% if CONFIG.page_enabled?("trending") %>checked<% end %>>
                 </div>
 
                 <div class="pure-control-group">

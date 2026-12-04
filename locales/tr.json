@@ -55,7 +55,6 @@
     "preferences_volume_label": "Oynatıcı Ses Seviyesi: ",
     "preferences_comments_label": "Öntanımlı Yorumlar: ",
     "youtube": "YouTube",
-    "reddit": "Reddit",
     "preferences_captions_label": "Öntanımlı Altyazılar: ",
     "Fallback captions: ": "Yedek Altyazılar: ",
     "preferences_related_videos_label": "İlgili Videoları Göster: ",
@@ -150,12 +149,10 @@
     "Premieres `x`": "`x` İlk Gösterim",
     "Hi! Looks like you have JavaScript turned off. Click here to view comments, keep in mind they may take a bit longer to load.": "Merhaba! JavaScript'i kapatmış gibi görünüyorsun. Yorumları görüntülemek için buraya tıkla, yüklenmelerinin biraz uzun sürebileceğini unutma.",
     "View YouTube comments": "YouTube Yorumlarını Görüntüle",
-    "View more comments on Reddit": "Reddit'te Daha Fazla Yorum Görüntüle",
     "View `x` comments": {
         "([^.,0-9]|^)1([^.,0-9]|$)": "`x` Yorumu Görüntüle",
         "": "`x` Yorumu Görüntüle"
     },
-    "View Reddit comments": "Reddit Yorumlarını Görüntüle",
     "Hide replies": "Cevapları Gizle",
     "Show replies": "Cevapları Göster",
     "Incorrect password": "Yanlış Parola",
@@ -358,7 +355,6 @@
     "footer_donate_page": "Bağış Yap",
     "preferences_region_label": "İçerik Ülkesi: ",
     "preferences_quality_dash_label": "Tercih Edilen DASH Video Kalitesi: ",
-    "preferences_quality_option_hd720": "HD720",
     "preferences_quality_dash_option_best": "En İyi",
     "preferences_quality_dash_option_worst": "En Kötü",
     "preferences_quality_dash_option_4320p": "4320P",
@@ -502,5 +498,13 @@
     "channel_tab_posts_label": "Yazılar",
     "timeline_parse_error_placeholder_heading": "Öge ayrıştıramıyor",
     "timeline_parse_error_placeholder_message": "Invidious, bu ögeyi ayrıştırmaya çalışırken bir hatayla karşılaştı. Daha fazla bilgi için aşağıya bakın:",
-    "timeline_parse_error_show_technical_details": "Teknik ayrıntıları göster"
+    "timeline_parse_error_show_technical_details": "Teknik ayrıntıları göster",
+    "preferences_default_playlist": "Öntanımlı oynatma listesi: ",
+    "preferences_default_playlist_none": "Öntanımlı oynatma listesi ayarlanmadı",
+    "Livestreams": "Canlı Yayınlar",
+    "dmca_content": "Bu video, örnek yöneticisine gönderilen DMCA/telif hakkı ihlali mektubu nedeniyle bu örnekte indirilemez.",
+    "preferences_search_privacy_label": "Arama gizliliği: ",
+    "preferences_search_privacy_description": "Bu ayarı etkinleştirdiğinizde, arama sorgularınız tarayıcı geçmişinize kaydedilmez.",
+    "comments_youtube_disabled_text": "Bu videoda YouTube yorumları devre dışı bırakıldı",
+    "comments_invidious_disabled_text": "Kullanıcı tercihlerine göre yorumlar gizlendi"
 }

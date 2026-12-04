@@ -36,7 +36,6 @@
     "preferences_local_label": "Proxy za videoposnetke: ",
     "preferences_speed_label": "Privzeta hitrost: ",
     "preferences_quality_label": "Prednostna kakovost videoposnetka: ",
-    "preferences_quality_option_hd720": "HD720",
     "preferences_quality_dash_option_best": "najboljša",
     "preferences_quality_dash_option_4320p": "4320p",
     "preferences_quality_dash_option_1440p": "1440p",
@@ -46,7 +45,6 @@
     "preferences_quality_dash_option_360p": "360p",
     "preferences_quality_dash_option_240p": "240p",
     "preferences_volume_label": "Glasnost predvajalnika: ",
-    "reddit": "Reddit",
     "preferences_player_style_label": "Slog predvajalnika: ",
     "dark": "temna",
     "light": "svetla",
@@ -110,7 +108,6 @@
     "Shared `x`": "V skupni rabi od: `x`",
     "Premieres `x`": "Premiere `x`",
     "View YouTube comments": "Oglej si YouTube komentarje",
-    "View more comments on Reddit": "Prikaži več komentarjev na Reddit",
     "View `x` comments": {
         "([^.,0-9]|^)1([^.,0-9]|$)": "Poglej `x` komentar",
         "": "Poglej `x` komentarjev"
@@ -337,7 +334,6 @@
     "Please log in": "Prosim, prijavi se",
     "Playlist does not exist.": "Seznam predvajanja ne obstaja.",
     "Incorrect password": "Napačno geslo",
-    "View Reddit comments": "Oglej si komentarje na Redditu",
     "This channel does not exist.": "Ta kanal ne obstaja.",
     "Hide replies": "Skrij odgovore",
     "Invidious Private Feed for `x`": "Invidious zasebni vir za `x`",
@@ -536,5 +532,13 @@
     "channel_tab_posts_label": "Objave",
     "timeline_parse_error_placeholder_heading": "Elementa ni mogoče razčleniti",
     "timeline_parse_error_placeholder_message": "Invidious je naletel na napako pri poskusu razčlenitve tega elementa. Za več informacij glej spodaj:",
-    "timeline_parse_error_show_technical_details": "Pokaži tehnične podrobnosti"
+    "timeline_parse_error_show_technical_details": "Pokaži tehnične podrobnosti",
+    "preferences_default_playlist": "Privzeti seznam predvajanja: ",
+    "preferences_default_playlist_none": "Ni nastavljenega privzetega seznama predvajanja",
+    "Livestreams": "Prenosi v živo",
+    "dmca_content": "Tega videoposnetka ni mogoče prenesti v ta primerek zaradi pisma o kršitvi DMCA/avtorskih pravic, poslanega skrbniku primerka.",
+    "preferences_search_privacy_label": "Zasebnost iskanja: ",
+    "preferences_search_privacy_description": "Če to nastavitev omogočiš, se tvoja iskalna poizvedovanja ne bodo shranjevala v zgodovini brskalnika.",
+    "comments_youtube_disabled_text": "Komentarji na YouTubu so pri tem videoposnetku onemogočeni",
+    "comments_invidious_disabled_text": "Komentarji so skriti v skladu z nastavitvami uporabnika"
 }
