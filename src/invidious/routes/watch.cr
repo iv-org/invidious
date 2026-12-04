@@ -100,9 +100,10 @@ module Invidious::Routes::Watch
           comment_html = JSON.parse(Comments.fetch_youtube(id, nil, "html", locale, preferences.thin_mode, region))["contentHtml"]
         end
       rescue ex
-        # An unplayable video renders its error page: comments that can't be
-        # loaded (often the case then) must not replace it
-        raise ex if video.unplayable_reason.nil?
+        # An unplayable video renders its error page (or the "can't be played on
+        # this instance" one below): comments that can't be loaded (often the
+        # case then) must not replace it
+        raise ex if playable
         LOGGER.debug("watch: couldn't load the comments of unplayable video #{id}: #{ex.message}")
       end
 
