@@ -331,10 +331,8 @@ https_only: false
 ##    YouTube are not searched), up to page 500.
 ##
 ## Accepted values: true, false (for each key)
-## Default: trending: false, popular: true, search: true
-##
-## Note: trending is disabled by default (it used to be always enabled).
-## Set `trending: true` to keep it.
+## Default: trending: true, popular: true, search: true
+## (every page stays enabled, as before this option existed)
 ##
 ## The deprecated `popular_enabled` option is still honored when
 ## `pages_enabled` doesn't set `popular`. If both are set, `pages_enabled`
@@ -343,7 +341,7 @@ https_only: false
 ## Disabling pages does NOT enable restricted mode (see `restricted_mode`).
 ##
 #pages_enabled:
-#  trending: false
+#  trending: true
 #  popular: true
 #  search: true
 

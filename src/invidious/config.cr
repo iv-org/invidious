@@ -86,7 +86,7 @@ struct PagesEnabled
 
   KEYS = {"trending", "popular", "search"}
 
-  getter trending : Bool = false
+  getter trending : Bool = true
 
   # Presence is tracked so that the deprecated `popular_enabled` option is
   # only overridden by an explicit `popular` key.
@@ -98,7 +98,7 @@ struct PagesEnabled
 
   getter search : Bool = true
 
-  def initialize(@trending : Bool = false, @popular : Bool = true, @search : Bool = true, @popular_present : Bool = true)
+  def initialize(@trending : Bool = true, @popular : Bool = true, @search : Bool = true, @popular_present : Bool = true)
   end
 
   def copy_with(*, popular : Bool) : PagesEnabled

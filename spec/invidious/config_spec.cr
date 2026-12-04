@@ -20,7 +20,8 @@ Spectator.describe Config do
     it "Has the documented defaults" do
       config = construct_config("")
 
-      expect(config.page_enabled?("trending")).to eq(false)
+      # Every page stays enabled by default, as on upstream master
+      expect(config.page_enabled?("trending")).to eq(true)
       expect(config.page_enabled?("popular")).to eq(true)
       expect(config.page_enabled?("search")).to eq(true)
     end
@@ -32,7 +33,8 @@ Spectator.describe Config do
           search: false
       YAML
 
-      expect(config.page_enabled?("trending")).to eq(false)
+      # Keys that are not set keep their default
+      expect(config.page_enabled?("trending")).to eq(true)
       expect(config.page_enabled?("popular")).to eq(false)
       expect(config.page_enabled?("search")).to eq(false)
     end
