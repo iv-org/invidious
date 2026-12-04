@@ -274,7 +274,7 @@ module Invidious::Routes::Proxy
                 if response.status.redirection? && (loc = response.headers["Location"]?)
                   # Drain the redirect body so the pooled connection is clean for
                   # reuse when we follow the redirect with a fresh client.
-                  response.body_io.skip_to_end
+                  response.body_io?.try &.skip_to_end
                   redirect_status = response.status
                   location = loc
                   next
@@ -296,11 +296,14 @@ module Invidious::Routes::Proxy
                 # Flush after each chunk, before waiting for more: IO.copy only
                 # flushes at the end, so a chunk followed by a pause upstream (a
                 # live segment, a MEDIA_END part) would wait in our buffer.
-                buffer = Bytes.new(16 * 1024)
-                while (read = response.body_io.read(buffer)) > 0
-                  committed = true
-                  env.response.output.write(buffer[0, read])
-                  env.response.output.flush
+                # A response without a body (e.g. 204) has no body_io: keep its status
+                if body_io = response.body_io?
+                  buffer = Bytes.new(16 * 1024)
+                  while (read = body_io.read(buffer)) > 0
+                    committed = true
+                    env.response.output.write(buffer[0, read])
+                    env.response.output.flush
+                  end
                 end
               end
             end
