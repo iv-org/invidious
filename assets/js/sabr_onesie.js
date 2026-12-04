@@ -47,7 +47,11 @@
       'https://redirector.googlevideo.com/initplayback?source=youtube&itag=0&pvi=0&pai=0&owc=yes&cmo:sensitive_content=yes&alr=yes&id=' + Math.round(Math.random() * 1e5),
       { method: 'GET', signal: timeoutSignal(REQUEST_TIMEOUT_MS) }
     );
-    if (!resp.ok) return '';
+    if (!resp.ok) {
+      // Not read: stop downloading it
+      if (resp.body) { try { await resp.body.cancel(); } catch (e) {} }
+      return '';
+    }
     var url = (await resp.text()).trim();
     if (url.indexOf('https://') !== 0) return '';
     try { localStorage.setItem(SABRHelpers.REDIRECTOR_STORAGE_KEY, url); } catch (e) {}
