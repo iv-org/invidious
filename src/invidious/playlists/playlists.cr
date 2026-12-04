@@ -300,6 +300,25 @@ end
 module Invidious::Playlists::Playlists
   extend self
 
+  enum AddVideoCheck
+    Ok
+    # The video is already in the playlist: adding it again is a no-op
+    Duplicate
+    # The playlist has `CONFIG.playlist_length_limit` videos
+    Full
+  end
+
+  # Checks whether a video can be added to a playlist of *size* videos,
+  # once the requester is known to own the playlist. The block tells
+  # whether the video is already in the playlist: that is checked first, so
+  # that adding a video that is already there is reported as a duplicate
+  # even when the playlist is full.
+  def add_video_check(size : Int, limit : Int, & : -> Bool) : AddVideoCheck
+    return AddVideoCheck::Duplicate if yield
+    return AddVideoCheck::Full if size >= limit
+    return AddVideoCheck::Ok
+  end
+
   def create_playlist(title, privacy, user)
     plid = "IVPL#{Random::Secure.urlsafe_base64(24)[0, 31]}"
 

@@ -318,19 +318,24 @@ module Invidious::Routes::API::V1::Authenticated
       return Errors.error_json(403, "Invalid user")
     end
 
-    if playlist.index.size >= CONFIG.playlist_length_limit
-      return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
-    end
-
     video_id = env.params.json["videoId"].try &.as(String)
     # Sanity checks
     unless video_id && validate_video_id(video_id)
       return Errors.error_json(400, InvalidVideoID.new(video_id))
     end
 
-    # Prevent duplicate videos in the same playlist
-    if Invidious::Database::PlaylistVideos.select_index(plid, video_id)
+    # Prevent duplicate videos in the same playlist (checked before the
+    # length limit: a video that is already there is a 409 even when the
+    # playlist is full)
+    check = Invidious::Playlists::Playlists.add_video_check(playlist.index.size, CONFIG.playlist_length_limit) do
+      !Invidious::Database::PlaylistVideos.select_index(plid, video_id).nil?
+    end
+    case check
+    in .duplicate?
       return Errors.error_json(409, "Video already exists in this playlist")
+    in .full?
+      return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
+    in .ok?
     end
 
     begin

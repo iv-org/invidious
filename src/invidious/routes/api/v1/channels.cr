@@ -475,6 +475,11 @@ module Invidious::Routes::API::V1::Channels
     format = env.params.query["format"]?
     format ||= "json"
 
+    # Restricted mode: the channel is never resolved from the post (`check`
+    # refuses a request without it)
+    approval = Invidious::RestrictedMode.approval(env)
+    return Invidious::RestrictedMode.denied_body(env) if approval && ucid.nil?
+
     if ucid.nil?
       response = YoutubeAPI.resolve_url("https://www.youtube.com/post/#{id}")
       return Errors.error_json(400, "Invalid post ID") if response["error"]?
@@ -484,15 +489,17 @@ module Invidious::Routes::API::V1::Channels
     end
 
     begin
-      if approval = Invidious::RestrictedMode.approval(env)
+      if approval
         # The channel was sent by the client: the post is checked before
-        # it is served, see `RestrictedMode.post_attributed?`. Its
-        # attachments are filtered (`RestrictedMode.filter_post_attachments`).
-        post = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode, approval: approval)
-        if !Invidious::RestrictedMode.post_attributed?(post, ucid)
+        # it is served, see `RestrictedMode.post_attributed?`, and the
+        # page that was checked is the one served. Its attachments are
+        # filtered (`RestrictedMode.filter_post_attachments`).
+        items = Invidious::Channels::Community.fetch_channel_community_post_items(ucid, id)
+        if !Invidious::RestrictedMode.post_attributed?(items, ucid, id)
           return Invidious::RestrictedMode.denied_body(env)
         end
-        return post if format == "json"
+        return Invidious::Channels::Community.extract_channel_community_post(items, ucid: ucid, locale: locale,
+          format: format, thin_mode: thin_mode, approval: approval)
       end
 
       Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, format, thin_mode, approval: approval)
@@ -529,11 +536,11 @@ module Invidious::Routes::API::V1::Channels
       end
 
       begin
-        post = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+        items = Invidious::Channels::Community.fetch_channel_community_post_items(ucid, id)
       rescue ex
         return Errors.error_json(500, ex)
       end
-      if !Invidious::RestrictedMode.post_attributed?(post, ucid)
+      if !Invidious::RestrictedMode.post_attributed?(items, ucid, id)
         return Invidious::RestrictedMode.denied_body(env)
       end
     end

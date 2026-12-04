@@ -30,7 +30,7 @@ module Invidious::RestrictedMode
   BLOCKED_CHANNEL_TABS = {"playlists", "podcasts", "releases", "courses", "shows", "channels"}
 
   # Video related API endpoints (`/api/v1/<name>/:id`)
-  VIDEO_API_ENDPOINTS = {"videos", "storyboards", "captions", "annotations", "comments", "clips", "transcripts"}
+  VIDEO_API_ENDPOINTS = {"videos", "storyboards", "captions", "annotations", "comments", "transcripts"}
 
   DENIED_MESSAGE = "restricted_mode_denied"
 
@@ -39,9 +39,17 @@ module Invidious::RestrictedMode
     Video
     Channel
     Playlist
+    # A YouTube clip ID: checked as its source video, once resolved (see
+    # `.resolve_clips`). An unresolved clip is refused.
+    Clip
   end
 
   record Target, kind : Kind, id : String = ""
+
+  # Source video of a clip, as resolved for the check of
+  # `GET /api/v1/clips/:id` (see `.clip_source`). The route handler serves
+  # this source, not a second resolution of the clip.
+  record ClipSource, clip_id : String, video_id : String, params : String?
 
   # Minimal, framework independent view of an HTTP request, so the
   # classification logic can be unit tested.
@@ -232,9 +240,12 @@ module Invidious::RestrictedMode
     when "GET /api/manifest/dash/id/:id", "GET /vi/:id/:name", "GET /sb/:authority/:id/:storyboard/:index"
       targets << Target.new(Kind::Video, params["id"]? || "")
     when "GET /api/v1/videos/:id", "GET /api/v1/storyboards/:id", "GET /api/v1/captions/:id",
-         "GET /api/v1/annotations/:id", "GET /api/v1/comments/:id", "GET /api/v1/clips/:id",
+         "GET /api/v1/annotations/:id", "GET /api/v1/comments/:id",
          "GET /api/v1/transcripts/:id"
       targets << Target.new(Kind::Video, params["id"]? || "")
+    when "GET /api/v1/clips/:id"
+      # The ID is a clip ID, not a video ID: checked as its source video
+      targets << Target.new(Kind::Clip, params["id"]? || "")
     when "GET /companion/*", "POST /companion/*", "OPTIONS /companion/*"
       classify_companion(targets, method, req)
     when "GET /channel/:ucid", "GET /channel/:ucid/home", "GET /channel/:ucid/videos",
@@ -465,8 +476,55 @@ module Invidious::RestrictedMode
         target.id.starts_with?("IV")
       in .video?
         validate_video_id(target.id) && approval.channel?(yield target.id)
+      in .clip?
+        # Not resolved to its source video (see `.resolve_clips`)
+        false
       end
     end
+  end
+
+  # Clip IDs sent to YouTube to be resolved (YouTube's are 36 characters)
+  CLIP_ID_REGEX = /\A[A-Za-z0-9_-]{1,64}\z/
+
+  # Replaces the clip targets by their source video, resolved server side
+  # by the block (nil when the clip can't be resolved). A clip whose ID is
+  # malformed, or whose source can't be resolved, is refused.
+  def resolve_clips(targets : Array(Target)?, & : String -> String?) : Array(Target)?
+    return nil if targets.nil?
+
+    return targets.map do |target|
+      next target if !target.kind.clip?
+      next Target.new(Kind::Deny) if !CLIP_ID_REGEX.matches?(target.id)
+      video_id = yield target.id
+      video_id ? Target.new(Kind::Video, video_id) : Target.new(Kind::Deny)
+    end
+  end
+
+  # Resolves *clip_id* to its source video (see `Videos::Clip.resolve`) for
+  # the check of a restricted requester, and keeps the result for the
+  # route handler (`.checked_clip_source`), so that the source checked is
+  # the source served. Nil when it can't be resolved.
+  def clip_source(env : HTTP::Server::Context, clip_id : String) : ClipSource?
+    source = Invidious::Videos::Clip.resolve(clip_id).try do |video_id, params|
+      ClipSource.new(clip_id, video_id, params)
+    end
+    env.set "restricted_mode_clip_source", source if source
+    return source
+  rescue ex
+    LOGGER.debug("RestrictedMode: unable to resolve the clip #{clip_id}: #{ex.message}")
+    return nil
+  end
+
+  # Source video of *clip_id* that `check` approved for this request, or
+  # nil (the request must then be refused).
+  def checked_clip_source(env : HTTP::Server::Context, clip_id : String) : ClipSource?
+    return checked_clip_source(env.get?("restricted_mode_clip_source").as?(ClipSource), clip_id)
+  end
+
+  # :ditto:
+  def checked_clip_source(source : ClipSource?, clip_id : String) : ClipSource?
+    return nil if source.nil? || source.clip_id != clip_id || !validate_video_id(source.video_id)
+    return source
   end
 
   # -------------------
@@ -523,21 +581,25 @@ module Invidious::RestrictedMode
   # Community posts are fetched with the channel ID sent by the client
   # (`ucid` parameter, checked by `check`), and nothing shows that YouTube
   # verifies that the post belongs to that channel. For a restricted
-  # requester, a post is only served when YouTube attributes it (and
-  # everything returned with it) to that channel. *post* is the JSON
-  # returned by `Channels::Community.fetch_channel_community_post`.
-  def post_attributed?(post : JSON::Any, ucid : String) : Bool
-    return false if ucid.empty? || post["authorId"]?.try(&.as_s?) != ucid
-    items = post["comments"]?.try &.as_a?
-    return false if items.nil? || items.empty?
-    return items.all? { |item| item["authorId"]?.try(&.as_s?) == ucid }
-  rescue
-    return false
-  end
+  # requester, a post is only served when the page YouTube returns
+  # (*items*, see `Channels::Community.fetch_channel_community_post_items`)
+  # holds exactly one post, that this post is the requested one (*post_id*)
+  # and that YouTube attributes it to that channel (*ucid*).
+  #
+  # The comment threads YouTube may send with the post (comments of other
+  # accounts on that post) don't make it another channel's post: they are
+  # accepted whatever their author. Any other post (or post shape) on the
+  # page is refused (fail closed).
+  def post_attributed?(items : Array(JSON::Any), ucid : String, post_id : String) : Bool
+    return false if ucid.empty? || post_id.empty?
 
-  # :ditto:
-  def post_attributed?(post : String, ucid : String) : Bool
-    return post_attributed?(JSON.parse(post), ucid)
+    posts = items.select { |item| item.as_h?.try &.has_key?("backstagePostThreadRenderer") }
+    return false if posts.size != 1
+
+    post = posts[0].dig?("backstagePostThreadRenderer", "post", "backstagePostRenderer")
+    return false if post.nil?
+    return false if post["postId"]?.try(&.as_s?) != post_id
+    return post.dig?("authorEndpoint", "browseEndpoint", "browseId").try(&.as_s?) == ucid
   rescue
     return false
   end
@@ -570,11 +632,6 @@ module Invidious::RestrictedMode
     hash = hash.dup
     hash["comments"] = JSON::Any.new(filtered)
     return JSON::Any.new(hash)
-  end
-
-  # :ditto:
-  def filter_post_attachments(post : String, approval : Approval) : String
-    return filter_post_attachments(JSON.parse(post), approval) { |id| video_channel(id) }.to_json
   end
 
   private def post_attachment_allowed?(attachment : JSON::Any, approval : Approval, owner : String -> String?) : Bool
@@ -657,6 +714,16 @@ module Invidious::RestrictedMode
   def search_channels(approval : Approval, channel : String) : Array(String)
     return approval.channels.to_a if channel.empty?
     return approval.channel?(channel) ? [channel] : [] of String
+  end
+
+  # Listing of an auto-generated channel (the YouTube playlists of the
+  # channel, see `Routes::Channels.videos`): YouTube playlists are refused
+  # in restricted mode (only playlists created on this instance are
+  # allowed, see `.allowed?`), so their cards are removed for a restricted
+  # requester instead of linking to a refusal. Unchanged otherwise.
+  def hide_youtube_playlists(items : Array(T), approval : Approval?) : Array(T) forall T
+    return items if approval.nil?
+    return items.reject(&.is_a?(SearchPlaylist))
   end
 
   def filter_ucid(items : Array(T), approval : Approval?) : Array(T) forall T
@@ -745,6 +812,7 @@ module Invidious::RestrictedMode
     return true if admin?(user)
 
     approval = self.approval(env, user).not_nil!
+    targets = resolve_clips(targets) { |clip_id| clip_source(env, clip_id).try &.video_id }
     return true if allowed?(targets, approval) { |id| video_channel(id) }
 
     deny(env)

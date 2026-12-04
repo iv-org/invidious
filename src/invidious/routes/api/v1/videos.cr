@@ -385,17 +385,23 @@ module Invidious::Routes::API::V1::Videos
     region = env.params.query["region"]?
     proxy = {"1", "true"}.any? &.== env.params.query["local"]?
 
-    response = YoutubeAPI.resolve_url("https://www.youtube.com/clip/#{clip_id}")
-    return Errors.error_json(400, "Invalid clip ID") if response["error"]?
-
-    video_id = response.dig?("endpoint", "watchEndpoint", "videoId").try &.as_s
-    return Errors.error_json(400, "Invalid clip ID") if video_id.nil?
+    if Invidious::RestrictedMode.approval(env)
+      # Restricted mode: the source video that `RestrictedMode.check`
+      # resolved and approved is the one served (no second resolution)
+      source = Invidious::RestrictedMode.checked_clip_source(env, clip_id)
+      return Invidious::RestrictedMode.denied_body(env) if source.nil?
+      video_id, params = source.video_id, source.params
+    else
+      resolved = Invidious::Videos::Clip.resolve(clip_id)
+      return Errors.error_json(400, "Invalid clip ID") if resolved.nil?
+      video_id, params = resolved
+    end
 
     start_time = nil
     end_time = nil
     clip_title = nil
 
-    if params = response.dig?("endpoint", "watchEndpoint", "params").try &.as_s
+    if params
       start_time, end_time, clip_title = Invidious::Videos::Clip.parse_clip_parameters(params)
     end
 

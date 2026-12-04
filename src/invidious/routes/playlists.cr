@@ -329,23 +329,28 @@ module Invidious::Routes::Playlists
 
     case action = env.params.query["action"]?
     when "add_video"
-      if playlist.index.size >= CONFIG.playlist_length_limit
-        if redirect
-          return Errors.error_template(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
-        else
-          return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
-        end
-      end
-
       video_id = env.params.query["video_id"]
 
-      # Prevent duplicate videos in the same playlist
-      if Invidious::Database::PlaylistVideos.select_index(playlist_id, video_id)
+      # Prevent duplicate videos in the same playlist (checked before the
+      # length limit: a video that is already there is a no-op even when
+      # the playlist is full)
+      check = Invidious::Playlists::Playlists.add_video_check(playlist.index.size, CONFIG.playlist_length_limit) do
+        !Invidious::Database::PlaylistVideos.select_index(playlist_id, video_id).nil?
+      end
+      case check
+      in .duplicate?
         if redirect
           return env.redirect referer
         else
           return Errors.error_json(409, "Video already exists in this playlist")
         end
+      in .full?
+        if redirect
+          return Errors.error_template(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
+        else
+          return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
+        end
+      in .ok?
       end
 
       begin

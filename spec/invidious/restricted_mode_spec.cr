@@ -7,6 +7,8 @@ require "../../src/invidious/user/preferences.cr"
 require "../../src/invidious/user/user.cr"
 require "../../src/invidious/restricted_mode.cr"
 require "../../src/invidious/comments/youtube.cr"
+require "../../src/invidious/comments/content.cr"
+require "../../src/invidious/jsonify/**"
 require "../../src/invidious/frontend/comments_youtube.cr"
 require "../../src/invidious/frontend/feed_options.cr"
 require "../../src/invidious/user/users.cr"
@@ -14,6 +16,14 @@ require "../../src/invidious/user/users.cr"
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
   CONFIG = Config.from_yaml("")
+{% end %}
+
+{% if !@type.has_constant?("IV") %}
+  alias IV = Invidious
+{% end %}
+
+{% if !@type.has_constant?("HOST_URL") %}
+  HOST_URL = "http://localhost:3000"
 {% end %}
 
 {% if !@type.has_constant?("MAX_ITEMS_PER_PAGE") %}
@@ -101,26 +111,42 @@ private def make_user(email)
   })
 end
 
-# Shape returned by Channels::Community.fetch_channel_community_post: the
-# top level authorId is the requested channel, the post authorId comes from
-# YouTube.
-private def community_post(requested : String, authors : Array(String)) : String
-  JSON.build do |json|
-    json.object do
-      json.field "authorId", requested
-      json.field "singlePost", true
-      json.field "comments" do
-        json.array do
-          authors.each do |author|
-            json.object do
-              json.field "authorId", author
-              json.field "postId", "Ugkx"
-            end
-          end
-        end
-      end
-    end
+# Renderer of a post or a comment, with the fields read by
+# Channels::Community.extract_channel_community
+private def post_renderer(author : String?, id_field : String, id : String) : JSON::Any
+  endpoint = author ? %(, "authorEndpoint": {"browseEndpoint": {"browseId": "#{author}"},
+    "commandMetadata": {"webCommandMetadata": {"url": "/channel/#{author}"}}}) : ""
+  JSON.parse(%({
+    "#{id_field}": "#{id}",
+    "authorText": {"runs": [{"text": "Author"}]},
+    "authorThumbnail": {"thumbnails": [{"url": "https://yt3.ggpht.com/a/s48-c-k"}]},
+    "contentText": {"runs": [{"text": "Hello"}]},
+    "publishedTimeText": {"runs": [{"text": "1 day ago"}]},
+    "actionButtons": {"commentActionButtonsRenderer": {"likeButton": {"toggleButtonRenderer":
+      {"accessibilityData": {"accessibilityData": {"label": "5 likes"}}}}}}
+    #{endpoint}
+  }))
+end
+
+# Reply continuation of a post, the way YouTube sends it (parsed by
+# Channels::Community.extract_channel_community_cursor)
+private def post_replies_token(ucid : String) : String
+  encode_token({"80226972:embedded" => {"2:string" => ucid, "3:base64" => {"2:string" => "replies"}}})
+end
+
+# Item of the `FEpost_detail` page: a post (backstagePostThreadRenderer)
+private def raw_post(author : String?, post_id : String = "Ugkx123", replies : Bool = false) : JSON::Any
+  thread = {"post" => JSON.parse({"backstagePostRenderer" => post_renderer(author, "postId", post_id)}.to_json)}
+  if replies
+    thread["comments"] = JSON.parse(%({"backstageCommentsRenderer": {"moreText": {"simpleText": "3 comments"},
+      "continuations": [{"nextContinuationData": {"continuation": "#{post_replies_token(author || "")}"}}]}}))
   end
+  JSON.parse({"backstagePostThreadRenderer" => thread}.to_json)
+end
+
+# Item of the `FEpost_detail` page: a comment thread (of any account)
+private def raw_comment_thread(author : String?) : JSON::Any
+  JSON.parse({"commentThreadRenderer" => {"comment" => {"commentRenderer" => post_renderer(author, "commentId", "Ugcomment")}}}.to_json)
 end
 
 # Continuation tokens are built the way Invidious builds them
@@ -793,23 +819,107 @@ Spectator.describe Invidious::RestrictedMode do
   end
 
   context "community posts" do
-    it "accepts a post that YouTube attributes to the requested channel" do
-      expect(RM.post_attributed?(community_post(APPROVED_UCID, [APPROVED_UCID]), APPROVED_UCID)).to eq(true)
+    it "accepts the requested post when YouTube attributes it to the requested channel" do
+      expect(RM.post_attributed?([raw_post(APPROVED_UCID)], APPROVED_UCID, "Ugkx123")).to eq(true)
+    end
+
+    it "accepts the comment threads of other accounts sent with the post" do
+      items = [raw_post(APPROVED_UCID), raw_comment_thread(UNAPPROVED_UCID), raw_comment_thread(nil)]
+      expect(RM.post_attributed?(items, APPROVED_UCID, "Ugkx123")).to eq(true)
     end
 
     it "refuses a post of another channel requested with an approved ucid" do
-      expect(RM.post_attributed?(community_post(APPROVED_UCID, [UNAPPROVED_UCID]), APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?(community_post(APPROVED_UCID, [APPROVED_UCID, UNAPPROVED_UCID]), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?([raw_post(UNAPPROVED_UCID)], APPROVED_UCID, "Ugkx123")).to eq(false)
+      # Comment threads of the approved channel don't make it its post
+      items = [raw_post(UNAPPROVED_UCID), raw_comment_thread(APPROVED_UCID)]
+      expect(RM.post_attributed?(items, APPROVED_UCID, "Ugkx123")).to eq(false)
+    end
+
+    it "refuses a page that isn't the requested post" do
+      # Another post of the approved channel
+      expect(RM.post_attributed?([raw_post(APPROVED_UCID, "Ugkx999")], APPROVED_UCID, "Ugkx123")).to eq(false)
+      # Other posts sent with it, of any channel
+      expect(RM.post_attributed?([raw_post(APPROVED_UCID), raw_post(UNAPPROVED_UCID, "Ugkx999")], APPROVED_UCID, "Ugkx123")).to eq(false)
+      expect(RM.post_attributed?([raw_post(APPROVED_UCID), raw_post(APPROVED_UCID)], APPROVED_UCID, "Ugkx123")).to eq(false)
+      # Only comment threads
+      expect(RM.post_attributed?([raw_comment_thread(APPROVED_UCID)], APPROVED_UCID, "Ugkx123")).to eq(false)
     end
 
     it "fails closed when the post can't be attributed" do
-      expect(RM.post_attributed?(community_post(APPROVED_UCID, [] of String), APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?(community_post(APPROVED_UCID, [""]), APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?(community_post(UNAPPROVED_UCID, [APPROVED_UCID]), APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?(%({"authorId": "#{APPROVED_UCID}"}), APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?(%({"comments": [{"authorId": 1}]}), APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?("not json", APPROVED_UCID)).to eq(false)
-      expect(RM.post_attributed?(community_post("", [""]), "")).to eq(false)
+      expect(RM.post_attributed?(Array(JSON::Any).new, APPROVED_UCID, "Ugkx123")).to eq(false)
+      expect(RM.post_attributed?([raw_post(nil)], APPROVED_UCID, "Ugkx123")).to eq(false)
+      expect(RM.post_attributed?([raw_post("")], "", "Ugkx123")).to eq(false)
+      expect(RM.post_attributed?([raw_post(APPROVED_UCID, "")], APPROVED_UCID, "")).to eq(false)
+      shared = JSON.parse(%({"backstagePostThreadRenderer": {"post": {"sharedPostRenderer": {"postId": "Ugkx123"}}}}))
+      expect(RM.post_attributed?([shared], APPROVED_UCID, "Ugkx123")).to eq(false)
+      expect(RM.post_attributed?([JSON.parse(%({"backstagePostThreadRenderer": 1}))], APPROVED_UCID, "Ugkx123")).to eq(false)
+      expect(RM.post_attributed?([JSON.parse(%({"messageRenderer": {}}))], APPROVED_UCID, "Ugkx123")).to eq(false)
+    end
+
+    it "serves a single post without reply continuations to restricted requesters" do
+      items = [raw_post(APPROVED_UCID, replies: true), raw_comment_thread(UNAPPROVED_UCID)]
+
+      restricted = JSON.parse(Invidious::Channels::Community.extract_channel_community_post(items,
+        ucid: APPROVED_UCID, locale: "en-US", format: "json", thin_mode: true, approval: approval) { |id| resolve(id) })
+      expect(restricted.to_json).not_to contain("continuation")
+      expect(restricted["comments"].as_a.size).to eq(2)
+      expect(restricted["comments"][0]["replies"]["replyCount"]).to eq(3)
+
+      # Unrestricted: unchanged
+      unrestricted = JSON.parse(Invidious::Channels::Community.extract_channel_community_post(items,
+        ucid: APPROVED_UCID, locale: "en-US", format: "json", thin_mode: true) { |id| resolve(id) })
+      expect(unrestricted["comments"][0]["replies"]["continuation"].as_s).not_to be_empty
+    end
+  end
+
+  context "clips" do
+    private CLIP_APPROVED = "UgkxApprovedClipApprovedClipApprov00"
+    private CLIP_OTHER    = "UgkxOtherClipOtherClipOtherClipOthe0"
+
+    # Source video of the clips, as YouTube would resolve them
+    private def clip_video(clip_id : String) : String?
+      case clip_id
+      when CLIP_APPROVED then APPROVED_VIDEO
+      when CLIP_OTHER    then OTHER_VIDEO
+      when "UgkxBadSource"
+        "not a video id"
+      else nil
+      end
+    end
+
+    private def clip_allowed?(clip_id : String) : Bool
+      targets = RM.resolve_clips(RM.classify(request("/api/v1/clips/#{clip_id}"))) { |id| clip_video(id) }
+      RM.allowed?(targets, approval) { |id| resolve(id) }
+    end
+
+    it "checks a clip as its resolved source video" do
+      expect(clip_allowed?(CLIP_APPROVED)).to eq(true)
+      expect(clip_allowed?(CLIP_OTHER)).to eq(false)
+    end
+
+    it "refuses clips that can't be resolved, without trusting the ID as a video ID" do
+      # Regression: the clip ID was checked as a video ID
+      expect(clip_allowed?(APPROVED_VIDEO)).to eq(false)
+      expect(clip_allowed?("UgkxUnknownClip")).to eq(false)
+      expect(clip_allowed?("UgkxBadSource")).to eq(false)
+      expect(clip_allowed?("a" * 65)).to eq(false)
+      expect(allowed?(request("/api/v1/clips/#{CLIP_APPROVED}"))).to eq(false) # never resolved
+    end
+
+    it "doesn't resolve malformed clip IDs" do
+      targets = RM.classify(RM::RequestView.new(method: "GET", route: "/api/v1/clips/:id", path: "/api/v1/clips/x",
+        params: {"id" => "../x?y"}))
+      resolved = RM.resolve_clips(targets) { |_| raise "resolved" }
+      expect(RM.allowed?(resolved, approval) { |id| resolve(id) }).to eq(false)
+    end
+
+    it "serves the source that was checked" do
+      source = RM::ClipSource.new(CLIP_APPROVED, APPROVED_VIDEO, "params")
+      expect(RM.checked_clip_source(source, CLIP_APPROVED)).to eq(source)
+      # Another clip, nothing checked, or an invalid source: refused
+      expect(RM.checked_clip_source(source, CLIP_OTHER)).to be_nil
+      expect(RM.checked_clip_source(nil, CLIP_APPROVED)).to be_nil
+      expect(RM.checked_clip_source(RM::ClipSource.new(CLIP_APPROVED, "bad", nil), CLIP_APPROVED)).to be_nil
     end
   end
 
@@ -1012,6 +1122,47 @@ Spectator.describe Invidious::RestrictedMode do
       result = RM.filter_post_attachments(listing, approval) { |id| resolve(id) }
       expect(result["comments"].as_a.map(&.["postId"].as_s)).to eq(["a", "b", "c"])
       expect(result["comments"].as_a.map(&.as_h.has_key?("attachment"))).to eq([true, false, false])
+    end
+  end
+
+  context "auto-generated channel listing" do
+    private def yt_playlist(plid : String) : SearchPlaylist
+      SearchPlaylist.new({
+        title: plid, id: plid, author: "", ucid: APPROVED_UCID, video_count: 1,
+        videos: [] of SearchPlaylistVideo, thumbnail: nil, author_verified: false,
+      })
+    end
+
+    it "hides the YouTube playlist cards from restricted requesters" do
+      items = [yt_playlist("OLAKalbum1"), yt_playlist("PLother")]
+      # Their links (/playlist?list=...) would be refused
+      expect(RM.allowed?(RM.classify(request("/playlist", "list=OLAKalbum1")), approval) { |id| resolve(id) }).to eq(false)
+      expect(RM.hide_youtube_playlists(items, approval)).to be_empty
+    end
+
+    it "keeps the listing of unrestricted requesters" do
+      items = [yt_playlist("OLAKalbum1"), yt_playlist("PLother")]
+      expect(RM.hide_youtube_playlists(items, nil).map(&.id)).to eq(["OLAKalbum1", "PLother"])
+    end
+  end
+
+  context "adding a video to a playlist" do
+    private alias Check = Invidious::Playlists::Playlists::AddVideoCheck
+
+    private def add_check(size, limit, present) : Check
+      Invidious::Playlists::Playlists.add_video_check(size, limit) { present }
+    end
+
+    it "reports a video already in a full playlist as a duplicate, not as the length limit" do
+      # Regression: the length limit (400) was checked before duplicates (409)
+      expect(add_check(5, 5, true)).to eq(Check::Duplicate)
+      expect(add_check(6, 5, true)).to eq(Check::Duplicate)
+    end
+
+    it "keeps the length limit for videos that aren't in the playlist" do
+      expect(add_check(5, 5, false)).to eq(Check::Full)
+      expect(add_check(4, 5, false)).to eq(Check::Ok)
+      expect(add_check(4, 5, true)).to eq(Check::Duplicate)
     end
   end
 

@@ -286,6 +286,7 @@ add_context_storage_type(Array(String))
 add_context_storage_type(Preferences)
 add_context_storage_type(Invidious::User)
 add_context_storage_type(Invidious::RestrictedMode::Approval)
+add_context_storage_type(Invidious::RestrictedMode::ClipSource)
 
 Kemal.config.logger = LOGGER
 Kemal.config.app_name = "Invidious"

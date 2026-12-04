@@ -36,6 +36,15 @@ module Invidious::Channels::Community
   end
 
   def fetch_channel_community_post(ucid, post_id, locale, format, thin_mode, approval : RestrictedMode::Approval? = nil)
+    items = fetch_channel_community_post_items(ucid, post_id)
+    return extract_channel_community_post(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, approval: approval)
+  end
+
+  # Items of the `FEpost_detail` page of a post (the post, and the comment
+  # threads YouTube may send with it). The channel *ucid* is sent as is to
+  # YouTube: nothing shows that it checks that the post belongs to it, see
+  # `RestrictedMode.post_attributed?`.
+  def fetch_channel_community_post_items(ucid, post_id) : Array(JSON::Any)
     object = {
       "56:embedded" => {
         "2:string"  => ucid,
@@ -55,11 +64,40 @@ module Invidious::Channels::Community
       items << item
     end
 
-    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, is_single_post: true, approval: approval)
+    return items
+  end
+
+  # Single post JSON of the items of `fetch_channel_community_post_items`.
+  # For a restricted requester (*approval*), the reply continuations are
+  # removed (restricted requesters can't follow them, see
+  # `RestrictedMode.strip_continuations`) and the attachments are filtered.
+  def extract_channel_community_post(items, *, ucid, locale, format, thin_mode, approval : RestrictedMode::Approval? = nil)
+    return extract_channel_community_post(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode,
+      approval: approval) { |id| RestrictedMode.video_channel(id) }
+  end
+
+  # :ditto:
+  #
+  # *owner* resolves the channel of a video attachment (see
+  # `RestrictedMode.filter_post_attachments`).
+  def extract_channel_community_post(items, *, ucid, locale, format, thin_mode, approval : RestrictedMode::Approval? = nil,
+                                     &owner : String -> String?)
+    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, is_single_post: true,
+      hide_continuations: !approval.nil?, approval: approval, &owner)
   end
 
   def extract_channel_community(items, *, ucid, locale, format, thin_mode, is_single_post : Bool = false, hide_continuations : Bool = false,
                                 approval : RestrictedMode::Approval? = nil)
+    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, is_single_post: is_single_post,
+      hide_continuations: hide_continuations, approval: approval) { |id| RestrictedMode.video_channel(id) }
+  end
+
+  # :ditto:
+  #
+  # *owner* resolves the channel of a video attachment (see
+  # `RestrictedMode.filter_post_attachments`).
+  def extract_channel_community(items, *, ucid, locale, format, thin_mode, is_single_post : Bool = false, hide_continuations : Bool = false,
+                                approval : RestrictedMode::Approval? = nil, &owner : String -> String?)
     if message = items[0]["messageRenderer"]?
       error_message = (message["text"]["simpleText"]? ||
                        message["text"]["runs"]?.try &.[0]?.try &.["text"]?)
@@ -292,7 +330,7 @@ module Invidious::Channels::Community
 
     # Restricted mode: only the attachments of the approved channels, see
     # `RestrictedMode.filter_post_attachments`
-    response = RestrictedMode.filter_post_attachments(response, approval) if approval
+    response = RestrictedMode.filter_post_attachments(JSON.parse(response), approval, &owner).to_json if approval
 
     if format == "html"
       response = JSON.parse(response)
