@@ -113,7 +113,9 @@ module Invidious::Videos::Parser
         # cached as a complete record: see `Video#transient?`.
         params["transientPlayerFailure"] = JSON::Any.new(true) if player_failed
         return params
-      rescue ex
+      rescue ex : BrokenTubeException
+        # /next has no video renderer: the video doesn't exist. Other parsing
+        # errors stay server errors.
         LOGGER.debug("extract_video_info: parse from /next failed for #{video_id}: #{ex.message}")
         raise NotFoundException.new("Video unavailable")
       end
