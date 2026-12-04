@@ -529,7 +529,12 @@ var SABRPlayer = (function () {
       var err = event.detail;
       console.error('[SABRPlayer]', 'Shaka error', err && err.code, err);
       if (!err || err.severity !== shaka.util.Error.Severity.CRITICAL) return;
-      recoverLive(loadGeneration);
+      if (recoverLive(loadGeneration)) return;
+      // The stream stopped and can't be reloaded (not a live stream). Errors before
+      // the load completed are reported by loadVideo() itself.
+      if (loadedVideoId !== null) {
+        showErrorDisplay([messages.loadFailed, err.message || ('Shaka error ' + err.code)]);
+      }
     });
 
     if (controls && shaka.ui && shaka.ui.Overlay) {
@@ -567,9 +572,11 @@ var SABRPlayer = (function () {
   // it stops once another video load or dispose() replaced it.
   // `resume` is decided once, on the first attempt: a failed reload leaves the video
   // paused (Shaka clears its source), so retries must not read that state again.
+  // Returns false when the error is left to the caller (not a live stream).
   function recoverLive(generation, resume, position) {
-    if (generation !== loadGeneration || !player) return;
-    if (!isLive || !liveManifest || liveRecoveries >= MAX_LIVE_RECOVERIES) return;
+    if (generation !== loadGeneration || !player) return true;
+    if (!isLive || !liveManifest) return false;
+    if (liveRecoveries >= MAX_LIVE_RECOVERIES) return true;
     liveRecoveries++;
     console.warn('[SABRPlayer]', 'Reloading live stream after a critical error (attempt ' + liveRecoveries + '/' + MAX_LIVE_RECOVERIES + ')');
     // Resume playback after the reload unless the user had paused: the autoplay
@@ -597,6 +604,7 @@ var SABRPlayer = (function () {
       }
       recoverLive(generation, resume, position);
     });
+    return true;
   }
 
   // --- Live HLS master playlist patching (port of FreeTube's patchLiveHlsMainManifest, #9996) ---
