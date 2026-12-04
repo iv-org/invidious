@@ -750,9 +750,10 @@ var SABRPlayer = (function () {
   async function chooseCodecFamily(adaptiveFormats, preferred, qualityPreference) {
     var cap = parseInt(qualityPreference, 10);
     var capped = isFinite(cap);
-    // Per family: the highest decodable height (at or below the cap when one is set)
+    // Per family: the highest decodable height (at or below the cap when one is set),
+    // and the lowest decodable one
     var maxHeight = {};
-    var decodable = false;
+    var minHeight = {};
     await Promise.all(adaptiveFormats.map(function (fmt) {
       var family = fmt.height ? codecFamily(fmt.mime_type) : null;
       // Same rule as sabr_manifest_parser.js: a format without init/index ranges
@@ -760,17 +761,25 @@ var SABRPlayer = (function () {
       if (!family || !hasByteRange(fmt.init_range) || !hasByteRange(fmt.index_range)) return null;
       return canDecode(fmt).then(function (ok) {
         if (!ok) return;
-        decodable = true;
+        minHeight[family] = Math.min(minHeight[family] || Infinity, fmt.height);
         if (capped && fmt.height > cap) return;
         maxHeight[family] = Math.max(maxHeight[family] || 0, fmt.height);
       });
     }));
 
-    // Nothing decodable, or nothing under the cap (the lowest quality is then used)
+    // Nothing decodable: let Shaka decide
+    if (Object.keys(minHeight).length === 0) return preferred;
     var families = Object.keys(maxHeight);
-    if (!decodable || families.length === 0) return preferred;
-    var best = Math.max.apply(null, families.map(function (f) { return maxHeight[f]; }));
-    var target = qualityPreference === 'worst' ? 0 : best;
+    // "worst", or nothing under the cap: the lowest quality is used, take the family
+    // that goes the lowest (the preferred one on a tie)
+    if (qualityPreference === 'worst' || families.length === 0) {
+      var lowest = Math.min.apply(null, Object.keys(minHeight).map(function (f) { return minHeight[f]; }));
+      if (minHeight[preferred] === lowest) return preferred;
+      var lowestFamily = Object.keys(CODEC_PREFERENCES).find(function (f) { return minHeight[f] === lowest; });
+      console.info('[SABRPlayer]', 'Using ' + lowestFamily + ' instead of ' + preferred + ': it goes down to ' + lowest + 'p');
+      return lowestFamily;
+    }
+    var target = Math.max.apply(null, families.map(function (f) { return maxHeight[f]; }));
 
     if ((maxHeight[preferred] || 0) >= target) return preferred;
     var fallback = Object.keys(CODEC_PREFERENCES).find(function (f) { return (maxHeight[f] || 0) >= target; });
