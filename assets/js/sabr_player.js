@@ -461,6 +461,14 @@ var SABRPlayer = (function () {
         bufferBehind: 300,
         retryParameters: { timeout: 60 * 1000 }
       },
+      mediaSource: {
+        // Shaka defaults to useSourceElements=true: it then appends a <source type="">
+        // child and calls video.load(), which Gecko-family engines (Pale Moon/UXP)
+        // reject ("Specified type attribute of "" is not supported") BEFORE the
+        // MediaSource opens, so sourceopen never fires and player.attach() hangs
+        // forever. Setting the blob URL directly on video.src opens the MSE fine.
+        useSourceElements: false
+      },
       manifest: {
         // disableVideo is read by our SabrManifestParser to skip video streams for audio-only/listen mode.
         disableVideo: !!listenMode
@@ -1120,6 +1128,22 @@ var SABRPlayer = (function () {
       formats.push(mapFormatToManifestEntry(adaptiveFormats[j]));
     }
 
+    // Drop formats this browser's MSE can't play (e.g. Pale Moon: WebM only).
+    // Without this, Shaka picks the highest-bitrate variant and fails when its
+    // SourceBuffer can't be added (NotSupportedError). On engines that support
+    // everything (Firefox/Chromium) no format is removed, so behavior is unchanged.
+    var unfilteredFormats = formats;
+    if (window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function') {
+      formats = formats.filter(function (f) {
+        return f.mimeType && window.MediaSource.isTypeSupported(f.mimeType);
+      });
+      // Never hand Shaka a manifest without one video or one audio stream: fall
+      // back to the full list and let Shaka's own stream filtering deal with it.
+      var hasVideo = formats.some(function (f) { return f.mimeType && f.mimeType.indexOf('video/') === 0; });
+      var hasAudio = formats.some(function (f) { return f.mimeType && f.mimeType.indexOf('audio/') === 0; });
+      if (!hasVideo || !hasAudio) formats = unfilteredFormats;
+    }
+
     var sabrManifest = {
       duration: duration,
       formats: formats,
@@ -1536,7 +1560,9 @@ var SABRPlayer = (function () {
       })();
 
       await Promise.all([shakaPromise, netPromise]);
+
       var poToken = playbackWebPoToken || coldStartToken || '';
+
       if (!requestFiltersInstalled) {
         setupRequestFilters();
         requestFiltersInstalled = true;

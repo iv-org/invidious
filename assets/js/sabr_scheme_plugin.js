@@ -20,6 +20,37 @@
   // the player instead of looping forever.
   var MAX_REDIRECTS_PER_REQUEST = 5;
 
+  // Parse a sabr: URI's query parameters manually. URLSearchParams/URL.searchParams
+  // is unreliable for custom (non-hierarchical) schemes on some engines
+  // (Pale Moon/UXP returns an empty query even though URL.pathname parses fine),
+  // which made every segment request see a null formatId and crash. Parsing the
+  // raw query string is engine-neutral and matches URLSearchParams decoding.
+  function parseUriQuery(uri) {
+    var params = {};
+    var qIndex = uri.indexOf('?');
+    if (qIndex === -1) return params;
+    var parts = uri.slice(qIndex + 1).split('&');
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      var eq = parts[i].indexOf('=');
+      if (eq === -1) {
+        // Flag-only params (init, drc, vb)
+        params[decodeURIComponent(parts[i])] = '';
+      } else {
+        params[decodeURIComponent(parts[i].slice(0, eq))] = decodeURIComponent(parts[i].slice(eq + 1));
+      }
+    }
+    return params;
+  }
+
+  function parseSabrUri(uri) {
+    // 'sabr:video?formatId=...' -> { path: 'video', params: {...} }
+    var pathAndQuery = uri.slice('sabr:'.length);
+    var qIndex = pathAndQuery.indexOf('?');
+    var path = qIndex === -1 ? pathAndQuery : pathAndQuery.slice(0, qIndex);
+    return { path: path, params: parseUriQuery(uri) };
+  }
+
   function deepCopy(obj) {
     return JSON.parse(JSON.stringify(obj));
   }
@@ -655,9 +686,11 @@
       }
       var isAudioOnly = player.isAudioOnly();
 
-      var url = new URL(request.uris[0]);
-      var isInit = url.searchParams.has('init');
-      var formatIdString = url.searchParams.get('formatId');
+      var parsed = parseSabrUri(request.uris[0]);
+      var streamIsAudio = parsed.path === 'audio';
+      var streamIsVideo = parsed.path === 'video';
+      var isInit = parsed.params['init'] !== undefined;
+      var formatIdString = parsed.params['formatId'] || null;
 
       if (isInit && initDataCache.has(formatIdString)) {
         return createCacheResponse(ShakaAbortableOperation, uri, request, initDataCache.get(formatIdString));
@@ -669,9 +702,6 @@
         if (variantTracks[i].active) { activeVariant = variantTracks[i]; break; }
       }
 
-      var streamIsAudio = url.pathname === 'audio';
-      var streamIsVideo = url.pathname === 'video';
-
       var audioFormatId;
       var videoFormatId;
 
@@ -679,8 +709,8 @@
       // when there is one. Before that (e.g. the init request, which can run before
       // shaka publishes any track) use the published tracks or, failing that, the
       // companion format the manifest parser put in the URL.
-      var urlVideoFormatId = url.searchParams.get('videoFormatId');
-      var urlAudioFormatId = url.searchParams.get('audioFormatId');
+      var urlVideoFormatId = parsed.params['videoFormatId'];
+      var urlAudioFormatId = parsed.params['audioFormatId'];
 
       if (streamIsAudio) {
         audioFormatId = formatIdFromString(formatIdString);
@@ -717,17 +747,17 @@
       }
 
       var playerTimeMs = '0';
-      if (url.searchParams.has('startTimeMs')) {
-        playerTimeMs = url.searchParams.get('startTimeMs');
+      if (parsed.params['startTimeMs'] !== undefined) {
+        playerTimeMs = parsed.params['startTimeMs'];
       }
 
       // An audio request describes its own format (the URL says if it's DRC or voice
       // boost), which may not be the active one; a video request describes the
       // active audio track, its companion.
       var activeAudioRoles = (!streamIsAudio && activeVariant && activeVariant.audioRoles) || [];
-      var drcEnabled = url.searchParams.has('drc') || activeAudioRoles.indexOf('drc') !== -1;
-      var enableVoiceBoost = url.searchParams.has('vb') || activeAudioRoles.indexOf('voice-boost') !== -1;
-      var resolution = streamIsVideo ? parseInt(url.searchParams.get('resolution'), 10) : undefined;
+      var drcEnabled = parsed.params['drc'] !== undefined || activeAudioRoles.indexOf('drc') !== -1;
+      var enableVoiceBoost = parsed.params['vb'] !== undefined || activeAudioRoles.indexOf('voice-boost') !== -1;
+      var resolution = streamIsVideo ? parseInt(parsed.params['resolution'], 10) : undefined;
 
       var prepared = prepareSabrContexts(sabrStreamState);
 
@@ -771,7 +801,7 @@
         throw e;
       }
 
-      var sequenceNumber = parseInt(url.searchParams.get('sq'), 10);
+      var sequenceNumber = parseInt(parsed.params['sq'], 10);
 
       var opInputs = {
         uri: uri,
