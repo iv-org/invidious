@@ -328,7 +328,7 @@ https_only: false
 ##    and the YouTube results of /search and /add_playlist_items).
 ##    When disabled, /search only searches the subscriptions and the
 ##    playlists created by the logged in user (playlists saved from
-##    YouTube are not searched).
+##    YouTube are not searched), up to page 500.
 ##
 ## Accepted values: true, false (for each key)
 ## Default: trending: false, popular: true, search: true

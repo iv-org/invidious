@@ -59,6 +59,7 @@ module Invidious::Search::Processors
   # YouTube search is disabled). Playlists saved from YouTube are only
   # stored as a reference (no videos), so their content isn't searched.
   def subscriptions_and_playlists(query : Query, user : Invidious::User) : Array(ChannelVideo)
+    return [] of ChannelVideo if !local_page?(query.page)
     view_name = "subscriptions_#{sha256(user.email)}"
     offset = local_offset(query)
     fetch = local_fetch_limit(offset)
@@ -80,15 +81,22 @@ module Invidious::Search::Processors
       as: ChannelVideo
     )
 
-    # Search videos of the user's playlists
+    # Search videos of the user's playlists. A video can be in several
+    # playlists (or several times in one): keep one row per video before
+    # the limit, or duplicates would take the place of other results.
     playlist_results = PG_DB.query_all(<<-SQL,
-      SELECT pv.id, pv.title, pv.published, pv.published AS updated,
-             pv.ucid, pv.author, pv.length_seconds
-      FROM playlist_videos pv
-      INNER JOIN playlists p ON p.id = pv.plid
-      WHERE p.author = $1
-        AND (to_tsvector(pv.title) || to_tsvector(pv.author)) @@ plainto_tsquery($2)
-      ORDER BY pv.published DESC, pv.id
+      SELECT id, title, published, updated, ucid, author, length_seconds
+      FROM (
+        SELECT DISTINCT ON (pv.id)
+               pv.id, pv.title, pv.published, pv.published AS updated,
+               pv.ucid, pv.author, pv.length_seconds
+        FROM playlist_videos pv
+        INNER JOIN playlists p ON p.id = pv.plid
+        WHERE p.author = $1
+          AND (to_tsvector(pv.title) || to_tsvector(pv.author)) @@ plainto_tsquery($2)
+        ORDER BY pv.id, pv.published DESC
+      ) v_playlists
+      ORDER BY published DESC, id
       LIMIT $3;
       SQL
       user.email, query.text, fetch,
@@ -102,7 +110,7 @@ module Invidious::Search::Processors
   # videos of the user's playlists that belong to those channels
   # (used in restricted mode).
   def approved_channels(query : Query, channels : Array(String), user : Invidious::User?) : Array(ChannelVideo)
-    return [] of ChannelVideo if channels.empty?
+    return [] of ChannelVideo if channels.empty? || !local_page?(query.page)
     offset = local_offset(query)
     fetch = local_fetch_limit(offset)
 
@@ -119,15 +127,21 @@ module Invidious::Search::Processors
     )
 
     if user
+      # One row per video before the limit (see `subscriptions_and_playlists`)
       results += PG_DB.query_all(<<-SQL,
-        SELECT pv.id, pv.title, pv.published, pv.published AS updated,
-               pv.ucid, pv.author, pv.length_seconds
-        FROM playlist_videos pv
-        INNER JOIN playlists p ON p.id = pv.plid
-        WHERE p.author = $1
-          AND pv.ucid = ANY($2)
-          AND (to_tsvector(pv.title) || to_tsvector(pv.author)) @@ plainto_tsquery($3)
-        ORDER BY pv.published DESC, pv.id
+        SELECT id, title, published, updated, ucid, author, length_seconds
+        FROM (
+          SELECT DISTINCT ON (pv.id)
+                 pv.id, pv.title, pv.published, pv.published AS updated,
+                 pv.ucid, pv.author, pv.length_seconds
+          FROM playlist_videos pv
+          INNER JOIN playlists p ON p.id = pv.plid
+          WHERE p.author = $1
+            AND pv.ucid = ANY($2)
+            AND (to_tsvector(pv.title) || to_tsvector(pv.author)) @@ plainto_tsquery($3)
+          ORDER BY pv.id, pv.published DESC
+        ) v_playlists
+        ORDER BY published DESC, id
         LIMIT $4;
         SQL
         user.email, channels, query.text, fetch,
@@ -138,10 +152,22 @@ module Invidious::Search::Processors
     return merge_local_results(results, offset)
   end
 
-  # Deepest page of the local search (bounds the rows read per source)
+  # Deepest page of the local search (bounds the rows read per source).
+  # Pages beyond it are empty: they must not repeat an earlier page.
   LOCAL_MAX_PAGE = 500
 
-  # Offset of the first result of the requested page
+  # Whether *page* can be served by the local search
+  def local_page?(page : Int32) : Bool
+    return 1 <= page <= LOCAL_MAX_PAGE
+  end
+
+  # Whether a page of the local search with *count* results is followed
+  # by another one
+  def local_next_page?(page : Int32, count : Int32) : Bool
+    return count >= LOCAL_PAGE_SIZE && page < LOCAL_MAX_PAGE
+  end
+
+  # Offset of the first result of the requested page (see `local_page?`)
   def local_offset(query : Query) : Int32
     return (query.page.clamp(1, LOCAL_MAX_PAGE) - 1) * LOCAL_PAGE_SIZE
   end

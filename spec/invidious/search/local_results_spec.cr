@@ -58,4 +58,19 @@ Spectator.describe "Invidious::Search::Processors local results" do
     expect(P.local_fetch_limit(0)).to eq(20)
     expect(P.local_fetch_limit(40)).to eq(60)
   end
+
+  it "serves no page beyond the deepest one, so no page is repeated" do
+    expect(P.local_page?(1)).to eq(true)
+    expect(P.local_page?(P::LOCAL_MAX_PAGE)).to eq(true)
+    expect(P.local_page?(P::LOCAL_MAX_PAGE + 1)).to eq(false)
+    expect(P.local_page?(0)).to eq(false)
+    expect(P.local_page?(-3)).to eq(false)
+  end
+
+  it "only links a next page that can be served" do
+    expect(P.local_next_page?(1, 20)).to eq(true)
+    expect(P.local_next_page?(1, 19)).to eq(false)
+    expect(P.local_next_page?(P::LOCAL_MAX_PAGE - 1, 20)).to eq(true)
+    expect(P.local_next_page?(P::LOCAL_MAX_PAGE, 20)).to eq(false)
+  end
 end
