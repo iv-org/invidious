@@ -6,10 +6,15 @@ require "../../src/invidious/user/preferences.cr"
 require "../../src/invidious/user/user.cr"
 require "../../src/invidious/restricted_mode.cr"
 require "../../src/invidious/comments/youtube.cr"
+require "../../src/invidious/frontend/comments_youtube.cr"
 
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
   CONFIG = Config.from_yaml("")
+{% end %}
+
+{% if !@type.has_constant?("LOGGER") %}
+  LOGGER = Invidious::LogHandler.new(File.open(File::NULL, "w"), LogLevel::Off)
 {% end %}
 
 {% if !@type.has_constant?("MAX_ITEMS_PER_PAGE") %}
@@ -194,11 +199,6 @@ end
 private def nested_base64(text : String, layers : Int32) : String
   layers.times { text = Base64.urlsafe_encode(text) }
   return text
-end
-
-# Every character percent encoded, twice
-private def double_percent(text : String) : String
-  return text.each_char.map { |char| "%%25%02X" % char.ord }.join
 end
 
 # Length delimited protobuf field *number* holding *data*
@@ -673,22 +673,46 @@ Spectator.describe Invidious::RestrictedMode do
 
     it "only returns the videos of the approved channel searched" do
       items = [
-        search_video(APPROVED_UCID, "a"), search_video(UNAPPROVED_UCID, "b"),
+        search_video(APPROVED_UCID, APPROVED_VIDEO), search_video(UNAPPROVED_UCID, OTHER_VIDEO),
         search_video("", "c"), search_channel(APPROVED_UCID), search_channel(UNAPPROVED_UCID),
       ] of SearchItem
 
-      kept = RM.filter_channel_search(items, APPROVED_UCID, approval)
-      expect(kept.map { |item| item.as(SearchVideo).id }).to eq(["a"])
+      kept = RM.filter_channel_search(items, APPROVED_UCID, approval) { |id| resolve(id) }
+      expect(kept.map { |item| item.as(SearchVideo).id }).to eq([APPROVED_VIDEO])
       # The searched channel must itself be approved
-      expect(RM.filter_channel_search(items, UNAPPROVED_UCID, approval)).to be_empty
-      expect(RM.filter_channel_search(items, "", approval)).to be_empty
-      # Not restricted: unchanged
-      expect(RM.filter_channel_search(items, APPROVED_UCID, nil).size).to eq(5)
+      expect(RM.filter_channel_search(items, UNAPPROVED_UCID, approval) { |id| resolve(id) }).to be_empty
+      expect(RM.filter_channel_search(items, "", approval) { |id| resolve(id) }).to be_empty
+      # Not restricted: unchanged, nothing resolved
+      unrestricted = RM.filter_channel_search(items, APPROVED_UCID, nil) { |id| raise "resolved #{id}" }
+      expect(unrestricted.size).to eq(5)
 
       # Type returned by `Search::Query#process` (see Routes::API::V1::Channels.search)
       results = items.as(Array(SearchItem) | Array(ChannelVideo))
-      results = RM.filter_channel_search(results, APPROVED_UCID, approval)
+      results = RM.filter_channel_search(results, APPROVED_UCID, approval) { |id| resolve(id) }
       expect(results.size).to eq(1)
+    end
+
+    it "doesn't trust the channel the extractors default to the channel searched" do
+      # YouTube sent no channel: the extractors labeled every video with the
+      # channel searched (`AuthorFallback`)
+      items = [
+        search_video(APPROVED_UCID, APPROVED_VIDEO), # verified owner: the channel searched
+        search_video(APPROVED_UCID, OTHER_VIDEO),    # owned by another channel
+        search_video(APPROVED_UCID, UNKNOWN_VIDEO),  # owner can't be resolved
+      ] of SearchItem
+
+      kept = RM.filter_channel_search(items, APPROVED_UCID, approval) { |id| resolve(id) }
+      expect(kept.map { |item| item.as(SearchVideo).id }).to eq([APPROVED_VIDEO])
+
+      # Resolution failure (`RestrictedMode.video_channel` returns nil when
+      # the lookup fails): fail closed
+      expect(RM.filter_channel_search(items, APPROVED_UCID, approval) { |_| nil }).to be_empty
+
+      # Only the videos labeled with the channel searched are resolved
+      resolved = [] of String
+      mixed = [search_video(UNAPPROVED_UCID, OTHER_VIDEO), search_video(APPROVED_UCID, APPROVED_VIDEO)] of SearchItem
+      RM.filter_channel_search(mixed, APPROVED_UCID, approval) { |id| resolved << id; resolve(id) }
+      expect(resolved).to eq([APPROVED_VIDEO])
     end
 
     it "only searches approved channels" do
@@ -699,6 +723,47 @@ Spectator.describe Invidious::RestrictedMode do
     it "hides the continuation of channel listings from restricted requesters" do
       expect(RM.hide_continuation("token", approval)).to be_nil
       expect(RM.hide_continuation("token", nil)).to eq("token")
+    end
+
+    it "strips every continuation from comments and community posts" do
+      comments = JSON.parse(%({
+        "videoId": "#{APPROVED_VIDEO}", "commentCount": 2, "continuation": "next",
+        "comments": [
+          {"commentId": "a", "content": "continuation", "replies": {"replyCount": 3, "continuation": "replies"}},
+          {"commentId": "b", "replyCount": 0}
+        ]
+      }))
+
+      stripped = RM.strip_continuations(comments)
+      expect(stripped["continuation"]?).to be_nil
+      expect(stripped["comments"][0]["replies"]["continuation"]?).to be_nil
+      expect(stripped["comments"][0]["replies"]["replyCount"]).to eq(3)
+      expect(stripped["comments"][0]["content"]).to eq("continuation")
+      expect(stripped["comments"].size).to eq(2)
+      expect(stripped["commentCount"]).to eq(2)
+      expect(RM.strip_continuations(comments.to_json)).to eq(stripped.to_json)
+      # The input is left as is
+      expect(comments["continuation"]).to eq("next")
+    end
+
+    it "renders no next page or replies link without a continuation" do
+      comments = JSON.parse(%({
+        "videoId": "#{APPROVED_VIDEO}", "continuation": "next-page-token",
+        "comments": [{
+          "author": "a", "authorThumbnails": [], "authorId": "#{APPROVED_UCID}", "authorUrl": "/channel/#{APPROVED_UCID}",
+          "isEdited": false, "isPinned": false, "content": "hi", "contentHtml": "hi", "published": 0, "publishedText": "",
+          "likeCount": 0, "commentId": "c1", "authorIsChannelOwner": false,
+          "replies": {"replyCount": 2, "continuation": "replies-token"}
+        }]
+      }))
+
+      html = Invidious::Frontend::Comments.template_youtube(comments, "en-US", true)
+      expect(html).to contain("next-page-token")
+      expect(html).to contain("replies-token")
+
+      html = Invidious::Frontend::Comments.template_youtube(RM.strip_continuations(comments), "en-US", true)
+      expect(html).not_to contain("data-continuation")
+      expect(html).not_to contain("token")
     end
   end
 
@@ -792,58 +857,27 @@ Spectator.describe Invidious::RestrictedMode do
       end
     end
 
-    it "accepts video comment continuations of the video of the path" do
+    it "refuses every video comment continuation" do
       path = "/api/v1/comments/#{APPROVED_VIDEO}"
-      expect(allowed?(request(path, ctoken(Invidious::Comments.produce_continuation(APPROVED_VIDEO))))).to eq(true)
-      expect(allowed?(request(path, ctoken(URI.decode_www_form(Invidious::Comments.produce_continuation(APPROVED_VIDEO, sort_by: "new")))))).to eq(true)
-      # Cursor wrapped by Comments.fetch_youtube with the video of the path
-      expect(allowed?(request(path, ctoken("ADSJ_i1Ct4AAAAAAAAAAAAAAAAAAAAAAAA")))).to eq(true)
+      # First page: no continuation
+      expect(allowed?(request(path))).to eq(true)
+      expect(allowed?(request("/api/v1/comments/#{OTHER_VIDEO}"))).to eq(false)
 
-      # Shape of the tokens returned by YouTube
-      # ("Eg0SC2RRdzR3OVdnWGNRGAYyJSIRIgtkUXc0dzlXZ1hjUTAAeAJCEGNvbW1lbnRzLXNlY3Rpb24%3D")
-      youtube_token = encode_token({
-        "2:embedded" => {"2:string" => APPROVED_VIDEO},
-        "3:varint"   => 6_i64,
-        "6:embedded" => {"4:embedded" => {"4:string" => APPROVED_VIDEO, "6:varint" => 0_i64}, "15:varint" => 2_i64, "8:string" => "comments-section"},
-      })
-      expect(allowed?(request(path, ctoken(youtube_token)))).to eq(true)
-      expect(allowed?(request(path, ctoken(URI.decode_www_form(youtube_token))))).to eq(true)
-      expect(allowed?(request(path, ctoken("Eg0SC2RRdzR3OVdnWGNRGAYyJSIRIgtkUXc0dzlXZ1hjUTAAeAJCEGNvbW1lbnRzLXNlY3Rpb24%3D")))).to eq(false)
-    end
-
-    it "refuses video comment continuations of another video" do
-      path = "/api/v1/comments/#{APPROVED_VIDEO}"
-      expect(allowed?(request(path, ctoken(Invidious::Comments.produce_continuation(OTHER_VIDEO))))).to eq(false)
-      expect(allowed?(request(path, ctoken(Invidious::Comments.produce_continuation(UNKNOWN_VIDEO))))).to eq(false)
-      expect(allowed?(request(path, ctoken(mixed_comments_token(APPROVED_VIDEO, OTHER_VIDEO))))).to eq(false)
-      expect(allowed?(request(path, ctoken(mixed_comments_token(OTHER_VIDEO, APPROVED_VIDEO))))).to eq(false)
-      expect(allowed?(request(path, ctoken(encode_token({"2:0:embedded" => {"2:string" => APPROVED_VIDEO}, "2:1:embedded" => {"2:string" => OTHER_VIDEO}}))))).to eq(false)
-      expect(allowed?(request(path, ctoken(encode_token({"2:embedded" => {"2:0:string" => APPROVED_VIDEO, "2:1:string" => OTHER_VIDEO}}))))).to eq(false)
-    end
-
-    it "refuses video comment continuations hiding another video in nested encodings" do
-      path = "/api/v1/comments/#{APPROVED_VIDEO}"
-      [nested_base64(OTHER_VIDEO, 7), nested_base64(OTHER_VIDEO, 20), double_percent(OTHER_VIDEO),
-       double_percent(Base64.urlsafe_encode(OTHER_VIDEO)),
-       Base64.strict_encode(OTHER_VIDEO).insert(6, "\n"), Base64.urlsafe_encode(OTHER_VIDEO, padding: false) + "===",
-       "#{Base64.urlsafe_encode(OTHER_VIDEO)}=x"].each do |encoded|
-        token = encode_token({
-          "2:embedded" => {"2:string" => APPROVED_VIDEO},
-          "3:varint"   => 6_i64,
-          "6:embedded" => {"1:string" => encoded, "4:embedded" => {"4:string" => APPROVED_VIDEO, "6:varint" => 0_i64}, "5:varint" => 20_i64},
-        })
-        expect(allowed?(request(path, ctoken(token)))).to eq(false), encoded.inspect
-      end
-    end
-
-    it "refuses video comment continuations that can't be bound to the video" do
-      path = "/api/v1/comments/#{APPROVED_VIDEO}"
-      {"", "garbage", "Eg0SC", "%", Base64.urlsafe_encode("not a protobuf message"),
-       channel_tab_token(APPROVED_UCID),
-       encode_token({"2:embedded" => {"2:string" => APPROVED_VIDEO}, "7:string" => "x"}),
-       encode_token({"3:varint" => 6_i64}), "ADSJ!!"}.each do |token|
+      # Even the tokens this instance builds for the video of the path, and
+      # the cursors it wraps (see Comments.fetch_youtube): the tokens of the
+      # following pages and replies are opaque YouTube tokens
+      [Invidious::Comments.produce_continuation(APPROVED_VIDEO),
+       Invidious::Comments.produce_continuation(APPROVED_VIDEO, sort_by: "new"),
+       "ADSJ_i1Ct4AAAAAAAAAAAAAAAAAAAAAAAA",
+       mixed_comments_token(APPROVED_VIDEO, APPROVED_VIDEO),
+       mixed_comments_token(APPROVED_VIDEO, OTHER_VIDEO),
+       Invidious::Comments.produce_continuation(OTHER_VIDEO),
+       Invidious::Comments.produce_continuation(UNKNOWN_VIDEO),
+       channel_tab_token(APPROVED_UCID), nested_base64(OTHER_VIDEO, 7),
+       "", "garbage", "%", "ADSJ!!"].each do |token|
         expect(allowed?(request(path, ctoken(token)))).to eq(false), token
       end
+      expect(allowed?(request(path, "continuation=a&continuation=b"))).to eq(false)
     end
 
     it "refuses the continuations of community post comments" do

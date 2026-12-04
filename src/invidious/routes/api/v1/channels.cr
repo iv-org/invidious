@@ -454,7 +454,8 @@ module Invidious::Routes::API::V1::Channels
     # sort_by = env.params.query["sort_by"]?.try &.downcase
 
     begin
-      Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, format, thin_mode)
+      Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, format, thin_mode,
+        hide_continuations: !Invidious::RestrictedMode.approval(env).nil?)
     rescue ex
       return Errors.error_json(500, ex)
     end
@@ -542,7 +543,8 @@ module Invidious::Routes::API::V1::Channels
     else
       comments = YoutubeAPI.browse(continuation: continuation)
     end
-    return Comments.parse_youtube(id, comments, format, locale, thin_mode, is_post: true)
+    return Comments.parse_youtube(id, comments, format, locale, thin_mode, is_post: true,
+      hide_continuations: !Invidious::RestrictedMode.approval(env).nil?)
   end
 
   def self.channels(env)

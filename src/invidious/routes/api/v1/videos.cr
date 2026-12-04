@@ -364,7 +364,8 @@ module Invidious::Routes::API::V1::Videos
       sort_by ||= "top"
 
       begin
-        comments = Comments.fetch_youtube(id, continuation, format, locale, thin_mode, region, sort_by: sort_by)
+        comments = Comments.fetch_youtube(id, continuation, format, locale, thin_mode, region, sort_by: sort_by,
+          hide_continuations: !Invidious::RestrictedMode.approval(env).nil?)
       rescue ex : NotFoundException
         return Errors.error_json(404, ex)
       rescue ex

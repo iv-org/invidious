@@ -5,7 +5,9 @@ module Invidious::Frontend::Comments
     String.build do |html|
       root = comments["comments"].as_a
       root.each do |child|
-        if child["replies"]?
+        # The replies (and following pages) are only linked when there is a
+        # continuation, see `RestrictedMode.strip_continuations`
+        if child["replies"]?.try &.["continuation"]?
           replies_count_text = I18n.translate_count(locale,
             "comments_view_x_replies",
             child["replies"]["replyCount"].as_i64 || 0,

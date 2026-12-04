@@ -3,7 +3,7 @@ module Invidious::Channels::Community
   private IMAGE_QUALITIES = {320, 560, 640, 1280, 2000}
 
   # TODO: Add "sort_by"
-  def fetch_channel_community(ucid, cursor, locale, format, thin_mode)
+  def fetch_channel_community(ucid, cursor, locale, format, thin_mode, hide_continuations = false)
     if cursor.nil?
       # EgVwb3N0c_IGBAoCSgA%3D is the protobuf object to load "posts"
       initial_data = YoutubeAPI.browse(ucid, params: "EgVwb3N0c_IGBAoCSgA%3D")
@@ -23,7 +23,7 @@ module Invidious::Channels::Community
       items = container.as_a
     end
 
-    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode)
+    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, hide_continuations: hide_continuations)
   end
 
   def decode_ucid_from_post_protobuf(params)
@@ -58,7 +58,7 @@ module Invidious::Channels::Community
     return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, is_single_post: true)
   end
 
-  def extract_channel_community(items, *, ucid, locale, format, thin_mode, is_single_post : Bool = false)
+  def extract_channel_community(items, *, ucid, locale, format, thin_mode, is_single_post : Bool = false, hide_continuations : Bool = false)
     if message = items[0]["messageRenderer"]?
       error_message = (message["text"]["simpleText"]? ||
                        message["text"]["runs"]?.try &.[0]?.try &.["text"]?)
@@ -284,6 +284,10 @@ module Invidious::Channels::Community
         end
       end
     end
+
+    # Restricted mode: no following pages, see
+    # `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    response = RestrictedMode.strip_continuations(response) if hide_continuations
 
     if format == "html"
       response = JSON.parse(response)

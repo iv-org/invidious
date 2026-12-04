@@ -280,7 +280,8 @@ module Invidious::Routes::Channels
     sort_options = [] of String
 
     begin
-      items = JSON.parse(Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, "json", thin_mode))
+      items = JSON.parse(Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, "json", thin_mode,
+        hide_continuations: !Invidious::RestrictedMode.approval(env).nil?))
     rescue ex : InfoException
       env.response.status_code = 500
       error_message = ex.message
@@ -333,7 +334,8 @@ module Invidious::Routes::Channels
 
     if nojs
       comments = Comments.fetch_community_post_comments(ucid, id)
-      comment_html = JSON.parse(Comments.parse_youtube(id, comments, "html", locale, thin_mode, is_post: true))["contentHtml"]
+      comment_html = JSON.parse(Comments.parse_youtube(id, comments, "html", locale, thin_mode, is_post: true,
+        hide_continuations: !Invidious::RestrictedMode.approval(env).nil?))["contentHtml"]
     end
     templated "post"
   end

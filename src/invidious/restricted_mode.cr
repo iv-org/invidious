@@ -305,8 +305,12 @@ module Invidious::RestrictedMode
   }
 
   # Routes that send the `continuation` parameter to YouTube's `next`
-  # endpoint (`Comments.fetch_youtube`): the token must be bound to the
-  # video of the path.
+  # endpoint (`Comments.fetch_youtube`). The tokens returned by YouTube
+  # (following pages, replies) are as opaque as the channel ones: they are
+  # refused for restricted requesters, who only get the first page of the
+  # comments of an approved video (whose request is built by this
+  # instance), without "load more" or reply links (see
+  # `RestrictedMode.strip_continuations`).
   VIDEO_COMMENTS_CONTINUATION_ROUTES = Set{"GET /api/v1/comments/:id"}
 
   # Routes with a channel target whose handler doesn't read the
@@ -326,20 +330,15 @@ module Invidious::RestrictedMode
   # The `continuation` parameter is an opaque YouTube token that is sent as
   # is to YouTube: it could lead to the content of any channel or video.
   # For a restricted requester it is refused on channel routes (see
-  # `CHANNEL_CONTINUATION_ROUTES`), only accepted on video comments when it
-  # is bound to the approved video of the path, and refused by any other
-  # route with a channel target that isn't known to ignore it (fail closed).
+  # `CHANNEL_CONTINUATION_ROUTES`) and video comments (see
+  # `VIDEO_COMMENTS_CONTINUATION_ROUTES`), and by any other route with a
+  # channel target that isn't known to ignore it (fail closed).
   private def check_continuation(targets : Array(Target), key : String, req : RequestView)
     return if !req.query.has_key?("continuation")
 
-    values = req.query.fetch_all("continuation")
-    token = values.size == 1 ? values[0] : nil
-
     bound =
-      if CHANNEL_CONTINUATION_ROUTES.includes?(key)
+      if CHANNEL_CONTINUATION_ROUTES.includes?(key) || VIDEO_COMMENTS_CONTINUATION_ROUTES.includes?(key)
         false
-      elsif VIDEO_COMMENTS_CONTINUATION_ROUTES.includes?(key)
-        token && comments_continuation_bound?(token, req.params["id"]? || "")
       elsif key == "GET /api/v1/post/:id/comments"
         # Opaque browse token, see Routes::API::V1::Channels.post_comments
         false
@@ -350,180 +349,6 @@ module Invidious::RestrictedMode
       end
 
     targets << Target.new(Kind::Deny) if !bound
-  end
-
-  VIDEO_ID_REGEX = /\A[A-Za-z0-9_-]{11}\z/
-
-  # Whether *token* is a continuation of the comments of the video *id*
-  # (see `Comments.produce_continuation`): the video (given once) is *id*,
-  # there is no unknown field, and no other video is mentioned.
-  def comments_continuation_bound?(token : String, id : String) : Bool
-    return false if !validate_video_id(id)
-
-    # Wrapped with the video of the path by `Comments.fetch_youtube`
-    return !decode_token(token).nil? if token.starts_with?("ADSJ")
-
-    return false if (bytes = decode_token(token)).nil?
-    return false if (top = parse_protobuf(bytes)).nil?
-    return false if !top.all? { |field| {2_i64, 3_i64, 6_i64}.includes?(field.number) }
-
-    videos = top.select { |field| field.number == 2 }
-    return false if videos.size != 1 || !videos[0].wire_type.length_delimited?
-    return false if (video = parse_protobuf(videos[0].data)).nil?
-
-    ids = video.select { |field| field.number == 2 }
-    return false if ids.size != 1 || !ids[0].wire_type.length_delimited? || String.new(ids[0].data) != id
-
-    texts = [] of String
-    return false if !collect_texts(bytes, texts, VIDEO_ID_SIZE)
-    return texts.none? { |text| VIDEO_ID_REGEX.matches?(text) && text != id }
-  end
-
-  private VIDEO_ID_SIZE = 11
-
-  # Nesting levels (messages, base64 or percent encoded data) and texts
-  # read in a token before giving up (and refusing it)
-  private MAX_TOKEN_DEPTH =   16
-  private MAX_TOKEN_TEXTS = 4096
-
-  # Text that could be base64 (either alphabet) and/or percent encoded data,
-  # possibly malformed (padding, line breaks, ...)
-  private ENCODED_LOOKING_REGEX = /\A[A-Za-z0-9+\/_=%\s-]+\z/
-
-  # Collects the text of *bytes* and of every length delimited field of the
-  # messages it contains, recursively, including base64 encoded data and
-  # percent decoded text.
-  #
-  # Returns false (fail closed) when something long enough to hide an ID of
-  # *min_size* characters can't be fully read: the nesting is too deep, or
-  # it looks encoded (base64 or percent encoding) but can't be decoded and
-  # isn't a protobuf message either (e.g. percent encoded twice, or base64
-  # with stray characters).
-  private def collect_texts(bytes : Bytes, texts : Array(String), min_size : Int32, depth = 0) : Bool
-    # Too short to contain an ID, in any encoding
-    return true if bytes.size < min_size
-    return false if depth >= MAX_TOKEN_DEPTH || texts.size >= MAX_TOKEN_TEXTS
-
-    text = String.new(bytes)
-    texts << text.scrub
-
-    fields = parse_protobuf(bytes)
-    fields.try &.each do |field|
-      next if !field.wire_type.length_delimited?
-      return false if !collect_texts(field.data, texts, min_size, depth + 1)
-    end
-
-    return true if !text.valid_encoding? || !ENCODED_LOOKING_REGEX.matches?(text)
-
-    # Percent decoded text (e.g. a percent encoded ID)
-    if text.includes?('%')
-      begin
-        unescaped = URI.decode(text)
-      rescue
-        return false
-      end
-      return false if unescaped.includes?('%') && fields.nil?
-      return false if !collect_texts(unescaped.to_slice, texts, min_size, depth + 1)
-    end
-
-    # Base64, strictly, or the way a lenient decoder would read it (line
-    # breaks, bad padding, ...)
-    if decoded = decode_token(text) || lenient_base64(text)
-      return collect_texts(decoded, texts, min_size, depth + 1)
-    end
-
-    # Looks encoded but can't be read: only fine when it is a message, whose
-    # fields were read above
-    return !fields.nil?
-  end
-
-  # Base64 decoding ignoring white space and padding errors, or nil
-  private def lenient_base64(text : String) : Bytes?
-    data = text.gsub(/\s/, "").rstrip('=')
-    return nil if data.empty? || data.size % 4 == 1 || !/\A[A-Za-z0-9+\/_-]+\z/.matches?(data)
-    return Base64.decode(data)
-  rescue
-    return nil
-  end
-
-  TOKEN_REGEX = /\A(?:[A-Za-z0-9_-]+|[A-Za-z0-9+\/]+)={0,2}\z/
-
-  # Decodes a token: base64 (URL safe or standard alphabet, optionally
-  # percent encoded once). Returns nil when it is not exactly that.
-  def decode_token(token : String) : Bytes?
-    return nil if token.empty? || token.bytesize > MAX_CONTINUATION_SIZE
-    text = token.includes?('%') ? URI.decode(token) : token
-    return nil if !TOKEN_REGEX.matches?(text)
-
-    data = text.rstrip('=')
-    return nil if data.size % 4 == 1
-    return nil if data.size != text.size && text.size % 4 != 0
-
-    bytes = Base64.decode(text)
-    return bytes.empty? ? nil : bytes
-  rescue
-    return nil
-  end
-
-  enum WireType
-    Varint          = 0
-    Fixed64         = 1
-    LengthDelimited = 2
-    Fixed32         = 5
-  end
-
-  record ProtobufField, number : Int64, wire_type : WireType, data : Bytes
-
-  # Strictly parses a protobuf message. Returns nil when *bytes* isn't a
-  # well formed, non empty message (truncated, groups, invalid field
-  # numbers or wire types, ...).
-  def parse_protobuf(bytes : Bytes) : Array(ProtobufField)?
-    fields = [] of ProtobufField
-    pos = 0
-
-    while pos < bytes.size
-      return nil if (key = read_varint(bytes, pos)).nil?
-      tag, pos = key
-      number = (tag >> 3).to_i64
-      return nil if number < 1 || number > 536_870_911
-
-      case tag & 7
-      when 0
-        return nil if (value = read_varint(bytes, pos)).nil?
-        fields << ProtobufField.new(number, WireType::Varint, bytes[pos, value[1] - pos])
-        pos = value[1]
-      when 1, 5
-        size = (tag & 7) == 1 ? 8 : 4
-        return nil if pos + size > bytes.size
-        fields << ProtobufField.new(number, WireType.new((tag & 7).to_i), bytes[pos, size])
-        pos += size
-      when 2
-        return nil if (length = read_varint(bytes, pos)).nil?
-        size, pos = length
-        return nil if size > (bytes.size - pos).to_u64
-        fields << ProtobufField.new(number, WireType::LengthDelimited, bytes[pos, size.to_i])
-        pos += size.to_i
-      else
-        return nil
-      end
-    end
-
-    return fields.empty? ? nil : fields
-  end
-
-  private def read_varint(bytes : Bytes, pos : Int32) : {UInt64, Int32}?
-    value = 0_u64
-    shift = 0
-
-    while pos < bytes.size && shift < 64
-      byte = bytes[pos]
-      pos += 1
-      value |= (byte & 0x7f).to_u64 << shift
-      return {value, pos} if byte & 0x80 == 0
-      shift += 7
-    end
-
-    return nil
   end
 
   private def add_playlist(targets : Array(Target), plid : String?)
@@ -704,17 +529,52 @@ module Invidious::RestrictedMode
     return approval.nil? ? continuation : nil
   end
 
+  # Removes every continuation token (following pages, replies) from the
+  # comments or community posts JSON (see `Comments.parse_youtube` and
+  # `Channels::Community.extract_channel_community`), as restricted
+  # requesters can't follow them: no dead "Load more" or replies links.
+  def strip_continuations(node : JSON::Any) : JSON::Any
+    if hash = node.as_h?
+      stripped = {} of String => JSON::Any
+      hash.each do |key, value|
+        next if key == "continuation"
+        stripped[key] = strip_continuations(value)
+      end
+      return JSON::Any.new(stripped)
+    elsif array = node.as_a?
+      return JSON::Any.new(array.map { |value| strip_continuations(value) })
+    else
+      return node
+    end
+  end
+
+  # :ditto:
+  def strip_continuations(json : String) : String
+    return strip_continuations(JSON.parse(json)).to_json
+  end
+
   # Results of the search inside a channel (`/api/v1/channels/:ucid/search`)
-  # for a restricted requester: only the videos that are attributed to the
-  # (approved) channel searched. Channels, playlists and hashtags, and
-  # videos of any other channel (e.g. featured or collaborations), are
-  # removed.
+  # for a restricted requester: only the videos of the (approved) channel
+  # searched. Channels, playlists and hashtags, and videos of any other
+  # channel (e.g. featured or collaborations), are removed.
+  #
+  # The channel of a search result can't be trusted: when YouTube doesn't
+  # send it, the extractors default it to the channel searched (see
+  # `AuthorFallback`). The channel of each video is resolved server side
+  # (*owner*, `RestrictedMode.video_channel` by default) and the videos
+  # whose channel is unknown are removed (fail closed).
   def filter_channel_search(items : Array(SearchItem) | Array(ChannelVideo), ucid : String, approval : Approval?) : Array(SearchItem) | Array(ChannelVideo)
+    return filter_channel_search(items, ucid, approval) { |id| video_channel(id) }
+  end
+
+  # :ditto:
+  def filter_channel_search(items : Array(SearchItem) | Array(ChannelVideo), ucid : String, approval : Approval?, &owner : String -> String?) : Array(SearchItem) | Array(ChannelVideo)
     return items if approval.nil?
     kept = [] of SearchItem
     return kept if !approval.channel?(ucid) || !items.is_a?(Array(SearchItem))
     items.each do |item|
-      kept << item if item.is_a?(SearchVideo) && item.ucid == ucid
+      next if !item.is_a?(SearchVideo) || item.ucid != ucid
+      kept << item if owner.call(item.id) == ucid
     end
     return kept
   end
