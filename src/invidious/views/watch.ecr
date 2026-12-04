@@ -83,7 +83,7 @@ we're going to need to do it here in order to allow for translations.
 
 <div class="h-box">
     <h1>
-        <%= title %>
+        <%= Invidious::Frontend::VideoTitle.to_html(video.title) %>
         <% if (length_seconds = video.length_seconds) && length_seconds > 0 %>
         <span class="length-watch-page">
             <%= video_length_abbreviated(length_seconds.seconds) %>
