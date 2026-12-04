@@ -1,3 +1,6 @@
+# 2026-12-04 TODO: Use mocks directory with proper mocks to
+# test Hashtags in video titles.
+
 require "../../../src/invidious/frontend/video_title"
 require "spectator"
 
