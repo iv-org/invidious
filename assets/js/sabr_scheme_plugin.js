@@ -525,6 +525,10 @@
       throw createRecoverableNetworkError(ShakaError.Code.OPERATION_ABORTED, operationInputs.uri, operationInputs.requestType);
     } else if (currentState.abortStatus.timedOut) {
       throw createRecoverableNetworkError(ShakaError.Code.TIMEOUT, operationInputs.uri, operationInputs.requestType);
+    } else if (!segmentComplete && currentState.sabrStreamState.playerReloadRequested) {
+      // The reload request came in the last chunk, so the body ended before the
+      // abort: the reload replaces this stream, Shaka mustn't retry it
+      throw createRecoverableNetworkError(ShakaError.Code.OPERATION_ABORTED, operationInputs.uri, operationInputs.requestType);
     }
 
 
