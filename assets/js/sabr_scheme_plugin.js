@@ -746,8 +746,19 @@
         fillBufferedRanges(player, getManifest(), isAudioOnly, streamIsVideo, streamIsAudio, bufferedRanges, activeVariant);
       }
 
+      // int64/uint64 protobuf fields reject non-integer strings: googlevideo's
+      // bundle converts them with BigInt(str), and BigInt("NaN") / BigInt("1.5")
+      // throw SyntaxError. On the FIRST request (init segment) no bandwidth sample
+      // exists yet, so getStats().estimatedBandwidth is undefined -> Math.round ->
+      // NaN -> this crash. Coerce every numeric string to a valid integer string.
+      //
+      // Fixed for PaleMoon, as this issue doesn't appear to happen in Chromium nor
+      // Firefox.
+      var bwEstimate = Number(player.getStats().estimatedBandwidth);
+      var bandwidthEstimate = isFinite(bwEstimate) && Math.round(bwEstimate) >= 0
+        ? String(Math.round(bwEstimate)) : '0';
       var playerTimeMs = '0';
-      if (parsed.params['startTimeMs'] !== undefined) {
+      if (parsed.params['startTimeMs'] !== undefined && /^-?\d+$/.test(parsed.params['startTimeMs'])) {
         playerTimeMs = parsed.params['startTimeMs'];
       }
 
@@ -763,7 +774,7 @@
 
       var requestData = {
         clientAbrState: {
-          bandwidthEstimate: String(Math.round(player.getStats().estimatedBandwidth)),
+          bandwidthEstimate: bandwidthEstimate,
           timeSinceLastManualFormatSelectionMs: streamIsVideo ? '0' : undefined,
           stickyResolution: resolution,
           lastManualSelectedResolution: resolution,
