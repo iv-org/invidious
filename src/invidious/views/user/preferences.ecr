@@ -192,23 +192,25 @@
                     feed_options << "Subscriptions"
                     feed_options << "Playlists"
                 end
+                # Independent of the available pages, see Frontend::FeedOptions
+                feed_slots = Invidious::Frontend::FeedOptions.slot_count(!env.get?("user").nil?)
             %>
 
             <div class="pure-control-group">
                 <label for="default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
                 <select name="default_home" id="default_home">
-                    <% feed_options.each do |option| %>
-                        <option value="<%= option %>" <% if preferences.default_home == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "Search" : option) %></option>
+                    <% Invidious::Frontend::FeedOptions.choices(feed_options, preferences.default_home).each do |option, available| %>
+                        <option value="<%= option %>" <% if preferences.default_home == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "Search") %></option>
                     <% end %>
                 </select>
             </div>
 
             <div class="pure-control-group">
                 <label for="feed_menu"><%= I18n.translate(locale, "preferences_feed_menu_label") %></label>
-                <% (feed_options.size - 1).times do |index| %>
+                <% feed_slots.times do |index| %>
                     <select name="feed_menu[<%= index %>]" id="feed_menu[<%= index %>]">
-                        <% feed_options.each do |option| %>
-                            <option value="<%= option %>" <% if preferences.feed_menu[index]? == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "Search" : option) %></option>
+                        <% Invidious::Frontend::FeedOptions.choices(feed_options, preferences.feed_menu[index]?).each do |option, available| %>
+                            <option value="<%= option %>" <% if preferences.feed_menu[index]? == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "Search") %></option>
                         <% end %>
                     </select>
                 <% end %>
@@ -295,18 +297,18 @@
                 <div class="pure-control-group">
                     <label for="admin_default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
                     <select name="admin_default_home" id="admin_default_home">
-                        <% feed_options.each do |option| %>
-                            <option value="<%= option %>" <% if CONFIG.default_user_preferences.default_home == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "none" : option) %></option>
+                        <% Invidious::Frontend::FeedOptions.choices(feed_options, CONFIG.default_user_preferences.default_home).each do |option, available| %>
+                            <option value="<%= option %>" <% if CONFIG.default_user_preferences.default_home == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "none") %></option>
                         <% end %>
                     </select>
                 </div>
 
                 <div class="pure-control-group">
                     <label for="admin_feed_menu"><%= I18n.translate(locale, "preferences_feed_menu_label") %></label>
-                    <% (feed_options.size - 1).times do |index| %>
+                    <% feed_slots.times do |index| %>
                         <select name="admin_feed_menu[<%= index %>]" id="admin_feed_menu[<%= index %>]">
-                            <% feed_options.each do |option| %>
-                                <option value="<%= option %>" <% if CONFIG.default_user_preferences.feed_menu[index]? == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "none" : option) %></option>
+                            <% Invidious::Frontend::FeedOptions.choices(feed_options, CONFIG.default_user_preferences.feed_menu[index]?).each do |option, available| %>
+                                <option value="<%= option %>" <% if CONFIG.default_user_preferences.feed_menu[index]? == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "none") %></option>
                             <% end %>
                         </select>
                     <% end %>

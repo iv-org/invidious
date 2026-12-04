@@ -186,6 +186,27 @@ struct InvidiousPlaylist
   @[DB::Field(ignore: true)]
   property approved_channels : Array(String)? = nil
 
+  # Restricted mode: the `index` values of the listed videos, in playlist
+  # order (see `#restrict_to`)
+  @[DB::Field(ignore: true)]
+  property approved_index : Array(Int64)? = nil
+
+  # Restricted mode: only list the videos of *channels*. *rows* are the
+  # `index` values of their rows, in playlist order (the ordering of
+  # `Database::PlaylistVideos.select` with the same channels). Offsets,
+  # emitted indices and the video count are all in that filtered ordering.
+  def restrict_to(channels : Array(String), rows : Array(Int64))
+    @approved_channels = channels
+    @approved_index = rows
+    @video_count = rows.size
+  end
+
+  # Offset, in the listing, of the video whose `index` value is *index*
+  def listing_offset(index : Int64?) : Int32?
+    return nil if index.nil?
+    return (@approved_index || self.index).index(index)
+  end
+
   module PlaylistPrivacyConverter
     def self.from_rs(rs)
       return PlaylistPrivacy.parse(String.new(rs.read(Slice(UInt8))))
@@ -215,7 +236,7 @@ struct InvidiousPlaylist
         json.array do
           if (!offset || offset == 0) && !video_id.nil?
             index = Invidious::Database::PlaylistVideos.select_index(self.id, video_id)
-            offset = self.index.index(index) || 0
+            offset = self.listing_offset(index) || 0
           end
 
           videos = Invidious::Playlists::Playlists.get_playlist_videos(self, offset: offset, video_id: video_id)

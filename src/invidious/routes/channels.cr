@@ -280,8 +280,9 @@ module Invidious::Routes::Channels
     sort_options = [] of String
 
     begin
+      approval = Invidious::RestrictedMode.approval(env)
       items = JSON.parse(Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, "json", thin_mode,
-        hide_continuations: !Invidious::RestrictedMode.approval(env).nil?))
+        hide_continuations: !approval.nil?, approval: approval))
     rescue ex : InfoException
       env.response.status_code = 500
       error_message = ex.message
@@ -312,16 +313,20 @@ module Invidious::Routes::Channels
     nojs ||= "0"
     nojs = nojs == "1"
 
+    # Restricted mode: the attachments are filtered, see
+    # `RestrictedMode.filter_post_attachments`
+    approval = Invidious::RestrictedMode.approval(env)
+
     if !ucid.nil?
       ucid = ucid.to_s
-      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode, approval: approval)
     else
       # resolve the url to get the author's UCID
       response = YoutubeAPI.resolve_url("https://www.youtube.com/post/#{id}")
       return Errors.error_template(400, "Invalid post ID") if response["error"]?
 
       ucid = Invidious::Channels::Community.decode_ucid_from_post_protobuf(response.dig("endpoint", "browseEndpoint", "params").as_s)
-      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode, approval: approval)
     end
 
     post_response = JSON.parse(post_response)

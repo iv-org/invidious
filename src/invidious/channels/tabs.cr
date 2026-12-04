@@ -108,7 +108,7 @@ module Invidious::Channel::Tabs
   # Generate the initial "continuation token" to get the first page of the
   # "videos" tab. The following page requires the ctoken provided in that
   # first page, and so on.
-  def make_initial_videos_ctoken(ucid : String, sort_by = "newest")
+  private def make_initial_videos_ctoken(ucid : String, sort_by = "newest")
     object = {
       "15:embedded" => {
         "2:embedded" => {
@@ -128,7 +128,7 @@ module Invidious::Channel::Tabs
   # Generate the initial "continuation token" to get the first page of the
   # "shorts" tab. The following page requires the ctoken provided in that
   # first page, and so on.
-  def make_initial_shorts_ctoken(ucid : String, sort_by = "newest")
+  private def make_initial_shorts_ctoken(ucid : String, sort_by = "newest")
     object = {
       "10:embedded" => {
         "2:embedded" => {
@@ -148,7 +148,7 @@ module Invidious::Channel::Tabs
   # Generate the initial "continuation token" to get the first page of the
   # "livestreams" tab. The following page requires the ctoken provided in that
   # first page, and so on.
-  def make_initial_livestreams_ctoken(ucid : String, sort_by = "newest")
+  private def make_initial_livestreams_ctoken(ucid : String, sort_by = "newest")
     sort_by_numerical =
       case sort_by
       when "newest"  then 12_i64

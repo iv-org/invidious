@@ -129,10 +129,13 @@ module Invidious::Routes::API::V1::Authenticated
     page = env.params.query["page"]?.try &.to_i?
     page ||= 1
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    # Restricted mode: only show the channels approved by an administrator,
+    # selected before the pagination (see `Users.subscription_feed_query`)
+    approval = Invidious::RestrictedMode.approval(env)
+    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page,
+      approval.try &.channels.to_a)
 
-    # Restricted mode: only show the channels approved by an administrator
-    if approval = Invidious::RestrictedMode.approval(env)
+    if approval
       videos = Invidious::RestrictedMode.filter_ucid(videos, approval)
       notifications = Invidious::RestrictedMode.filter_ucid(notifications, approval)
     end

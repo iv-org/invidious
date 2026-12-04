@@ -3,7 +3,7 @@ module Invidious::Channels::Community
   private IMAGE_QUALITIES = {320, 560, 640, 1280, 2000}
 
   # TODO: Add "sort_by"
-  def fetch_channel_community(ucid, cursor, locale, format, thin_mode, hide_continuations = false)
+  def fetch_channel_community(ucid, cursor, locale, format, thin_mode, hide_continuations = false, approval : RestrictedMode::Approval? = nil)
     if cursor.nil?
       # EgVwb3N0c_IGBAoCSgA%3D is the protobuf object to load "posts"
       initial_data = YoutubeAPI.browse(ucid, params: "EgVwb3N0c_IGBAoCSgA%3D")
@@ -23,7 +23,7 @@ module Invidious::Channels::Community
       items = container.as_a
     end
 
-    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, hide_continuations: hide_continuations)
+    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, hide_continuations: hide_continuations, approval: approval)
   end
 
   def decode_ucid_from_post_protobuf(params)
@@ -35,7 +35,7 @@ module Invidious::Channels::Community
     return decoded_protobuf.try(&.["56:0:embedded"]["2:0:string"].as_s)
   end
 
-  def fetch_channel_community_post(ucid, post_id, locale, format, thin_mode)
+  def fetch_channel_community_post(ucid, post_id, locale, format, thin_mode, approval : RestrictedMode::Approval? = nil)
     object = {
       "56:embedded" => {
         "2:string"  => ucid,
@@ -55,10 +55,11 @@ module Invidious::Channels::Community
       items << item
     end
 
-    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, is_single_post: true)
+    return extract_channel_community(items, ucid: ucid, locale: locale, format: format, thin_mode: thin_mode, is_single_post: true, approval: approval)
   end
 
-  def extract_channel_community(items, *, ucid, locale, format, thin_mode, is_single_post : Bool = false, hide_continuations : Bool = false)
+  def extract_channel_community(items, *, ucid, locale, format, thin_mode, is_single_post : Bool = false, hide_continuations : Bool = false,
+                                approval : RestrictedMode::Approval? = nil)
     if message = items[0]["messageRenderer"]?
       error_message = (message["text"]["simpleText"]? ||
                        message["text"]["runs"]?.try &.[0]?.try &.["text"]?)
@@ -288,6 +289,10 @@ module Invidious::Channels::Community
     # Restricted mode: no following pages, see
     # `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
     response = RestrictedMode.strip_continuations(response) if hide_continuations
+
+    # Restricted mode: only the attachments of the approved channels, see
+    # `RestrictedMode.filter_post_attachments`
+    response = RestrictedMode.filter_post_attachments(response, approval) if approval
 
     if format == "html"
       response = JSON.parse(response)

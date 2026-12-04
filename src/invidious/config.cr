@@ -161,6 +161,21 @@ class Config
 
     # Indicates if this companion instance uses the built-in proxy
     property builtin_proxy : Bool = false
+
+    # Path of the built-in proxy (see `Config.load`)
+    BUILTIN_PROXY_PATH = "/companion"
+
+    # Whether browsers reach this companion through the built-in proxy of
+    # this instance, derived from the effective `public_url`: the
+    # `builtin_proxy` flag is serialized with the configuration (see
+    # `Routes::PreferencesRoute.update`) and can be stale when `public_url`
+    # is changed afterwards.
+    def through_builtin_proxy? : Bool
+      url = @public_url
+      return true if url.to_s.empty? # Config.load sets the built-in proxy path
+      return url.scheme.nil? && url.host.nil? && url.port.nil? && url.user.nil? &&
+        url.path == BUILTIN_PROXY_PATH && url.query.nil? && url.fragment.nil?
+    end
   end
 
   # Number of threads to use for crawling videos from channels (for updating subscriptions)
@@ -332,7 +347,9 @@ class Config
       end
     end
 
-    direct = @invidious_companion.reject(&.builtin_proxy)
+    # Not the `builtin_proxy` flag, which can be stale (see
+    # `CompanionConfig#through_builtin_proxy?`)
+    direct = @invidious_companion.reject(&.through_builtin_proxy?)
     if !direct.empty? && !@restricted_mode.companion_verify_requests
       errors << "restricted_mode: browsers reach Invidious companion directly (#{direct.map(&.public_url.to_s).join(", ")}), " \
                 "so Invidious can't check those requests. Either use the built-in proxy (leave public_url unset), or " \

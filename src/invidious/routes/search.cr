@@ -74,7 +74,9 @@ module Invidious::Routes::Search
       begin
         if approval
           # Restricted mode: only the channels approved by an administrator
-          items = Invidious::Search::Processors.approved_channels(query, approval.channels.to_a, user)
+          # (the `channel:` one, if any, see `RestrictedMode.search_channels`)
+          channels = Invidious::RestrictedMode.search_channels(approval, query.channel)
+          items = Invidious::Search::Processors.approved_channels(query, channels, user)
         else
           items = Invidious::Search::Processors.subscriptions_and_playlists(query, user.not_nil!)
         end
@@ -90,7 +92,12 @@ module Invidious::Routes::Search
         show_next: Invidious::Search::Processors.local_next_page?(query.page, items.size)
       )
 
-      env.set "search", query.text
+      if approval && query.type.channel?
+        # Keep the channel scope in the search box
+        env.set "search", "channel:#{query.channel} #{query.text}"
+      else
+        env.set "search", query.text
+      end
       env.set "subscription_only_search", true
 
       return templated "search"

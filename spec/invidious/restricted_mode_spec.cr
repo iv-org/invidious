@@ -8,6 +8,8 @@ require "../../src/invidious/user/user.cr"
 require "../../src/invidious/restricted_mode.cr"
 require "../../src/invidious/comments/youtube.cr"
 require "../../src/invidious/frontend/comments_youtube.cr"
+require "../../src/invidious/frontend/feed_options.cr"
+require "../../src/invidious/user/users.cr"
 
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
@@ -179,13 +181,19 @@ private def next_page_token(ucid : String, field : Int32, cursor : String) : Str
   }})
 end
 
-# Token of the code's own builder for the tab of *field*
-private def builder_token(ucid : String, field : Int32, sort_by = "newest") : String
-  case field
-  when 15 then Invidious::Channel::Tabs.make_initial_videos_ctoken(ucid, sort_by)
-  when 10 then Invidious::Channel::Tabs.make_initial_shorts_ctoken(ucid, sort_by)
-  else         Invidious::Channel::Tabs.make_initial_livestreams_ctoken(ucid, sort_by)
-  end
+# Synthetic token with the shape of the first page of the tab of *field*
+# (the private builders of Channel::Tabs: videos 15, shorts 10, streams 14).
+# The classifier only looks at the presence of the parameter, so the exact
+# production format doesn't matter.
+private def builder_token(ucid : String, field : Int32) : String
+  sort = field == 14 ? 12_i64 : 4_i64
+  zero = "00000000-0000-0000-0000-000000000000"
+  tab = {
+    "2:embedded"                                => {"1:string" => zero},
+    (field == 14 ? "5:varint" : "4:varint")     => sort,
+    (field == 10 ? "7:embedded" : "8:embedded") => {"1:string" => zero, "3:varint" => sort},
+  }
+  return channel_tab_token(ucid, tab_params(field, tab))
 end
 
 # Channel tab token whose tab message is {1: {1: *hidden*}}
@@ -331,6 +339,26 @@ Spectator.describe Invidious::RestrictedMode do
       req = RM::RequestView.new(method: "GET", route: "/api/v1/new_endpoint/:id", path: "/api/v1/new_endpoint/x")
       expect(RM.classify(req)).to be_nil
       expect(RM.allowed?(RM.classify(req), approval) { |id| resolve(id) }).to eq(false)
+    end
+
+    it "has no prefix policy for channel API routes (a new one is refused)" do
+      # Regression: any "GET /api/v1/channels/:ucid..." route used to be
+      # classified as approved channel content
+      {"/api/v1/channels/:ucid/new_tab", "/api/v1/channels/:ucid/videos/:extra", "/api/v1/channels/:ucidx"}.each do |route|
+        req = RM::RequestView.new(method: "GET", route: route, path: route.sub(":ucid", APPROVED_UCID),
+          params: {"ucid" => APPROVED_UCID})
+        expect(RM.classify(req)).to be_nil, route
+        expect(RM.allowed?(RM.classify(req), approval) { |id| resolve(id) }).to eq(false), route
+      end
+
+      # The registered ones keep their policy
+      {"", "/latest", "/videos", "/shorts", "/streams", "/community", "/posts", "/search", "/comments"}.each do |suffix|
+        expect(allowed?(request("/api/v1/channels/#{APPROVED_UCID}#{suffix}"))).to eq(true), suffix
+        expect(allowed?(request("/api/v1/channels/#{UNAPPROVED_UCID}#{suffix}"))).to eq(false), suffix
+      end
+      {"/podcasts", "/releases", "/courses", "/shows", "/playlists", "/channels"}.each do |suffix|
+        expect(allowed?(request("/api/v1/channels/#{APPROVED_UCID}#{suffix}"))).to eq(false), suffix
+      end
     end
 
     it "treats HEAD like GET" do
@@ -897,13 +925,200 @@ Spectator.describe Invidious::RestrictedMode do
       expect(allowed?(request("/post/Ugkx123", "ucid=#{APPROVED_UCID}&#{token}"))).to eq(true)
     end
 
-    it "refuses the parameter on channel routes without a decision" do
+    it "refuses channel routes without a decision, with or without the parameter" do
       req = RM::RequestView.new(method: "GET", route: "/api/v1/channels/:ucid/newtab", path: "/api/v1/channels/#{APPROVED_UCID}/newtab",
         params: {"ucid" => APPROVED_UCID}, query: URI::Params.parse(ctoken(channel_tab_token(APPROVED_UCID))))
       expect(allowed?(req)).to eq(false)
+      # No policy at all (no prefix match): refused even without a token
       req = RM::RequestView.new(method: "GET", route: "/api/v1/channels/:ucid/newtab", path: "/api/v1/channels/#{APPROVED_UCID}/newtab",
         params: {"ucid" => APPROVED_UCID})
-      expect(allowed?(req)).to eq(true)
+      expect(RM.classify(req)).to be_nil
+      expect(allowed?(req)).to eq(false)
+    end
+  end
+
+  context "refusal format" do
+    it "returns HTML for browser pages, Atom for RSS feeds and JSON for the API" do
+      # Regression: every /feed/ route used to get an Atom error
+      {"/feed/popular", "/feed/trending", "/feed/subscriptions", "/feed/history",
+       "/feed/playlists", "/watch", "/channel/#{APPROVED_UCID}", "/"}.each do |path|
+        expect(RM.denied_format(path)).to eq(RM::DeniedFormat::Html), path
+      end
+      {"/feed/channel/#{APPROVED_UCID}", "/feed/private", "/feed/playlist/IVabc",
+       "/feed/webhook/token"}.each do |path|
+        expect(RM.denied_format(path)).to eq(RM::DeniedFormat::Atom), path
+      end
+      {"/api/v1/videos/#{APPROVED_VIDEO}", "/companion/latest_version", "/latest_version",
+       "/download", "/playlist_ajax", "/subscription_ajax"}.each do |path|
+        expect(RM.denied_format(path)).to eq(RM::DeniedFormat::Json), path
+      end
+    end
+  end
+
+  context "community post attachments" do
+    private def post_with(attachment : String?) : JSON::Any
+      item = attachment ? %({"authorId": "#{APPROVED_UCID}", "postId": "Ugkx", "attachment": #{attachment}}) : %({"authorId": "#{APPROVED_UCID}", "postId": "Ugkx"})
+      JSON.parse(%({"authorId": "#{APPROVED_UCID}", "comments": [#{item}], "continuation": "c"}))
+    end
+
+    private def video_attachment(id : String, author : String?) : String
+      author_field = author ? %(, "authorId": "#{author}") : ""
+      %({"type": "video", "videoId": "#{id}", "title": "t"#{author_field}})
+    end
+
+    private def filtered(attachment : String?) : JSON::Any
+      RM.filter_post_attachments(post_with(attachment), approval) { |id| resolve(id) }
+    end
+
+    it "keeps the post but removes attachments outside the catalog policy" do
+      # Regression: an approved author's post leaked another channel's video
+      {
+        video_attachment(OTHER_VIDEO, UNAPPROVED_UCID),
+        video_attachment(OTHER_VIDEO, APPROVED_UCID),      # authorId is not trusted
+        video_attachment(UNKNOWN_VIDEO, APPROVED_UCID),    # unresolved: fail closed
+        video_attachment(APPROVED_VIDEO, UNAPPROVED_UCID), # disagrees with the resolved channel
+        video_attachment("bad id", APPROVED_UCID),
+        %({"type": "video"}),
+        %({"type": "playlist", "playlistId": "PLx", "authorId": "#{APPROVED_UCID}"}),
+        %({"type": "unknown", "error": "Unrecognized attachment type."}),
+        %({"type": "parse-error"}), %("string"), %(null),
+      }.each do |attachment|
+        result = filtered(attachment)
+        post = result["comments"][0]
+        expect(post.as_h.has_key?("attachment")).to eq(false), attachment
+        expect(post["postId"]).to eq("Ugkx")
+        expect(result["authorId"]).to eq(APPROVED_UCID)
+        expect(result["continuation"]).to eq("c")
+      end
+    end
+
+    it "keeps verified video attachments and the post's own media" do
+      {
+        video_attachment(APPROVED_VIDEO, APPROVED_UCID), video_attachment(APPROVED_VIDEO, nil),
+        %({"type": "image", "imageThumbnails": []}), %({"type": "multiImage", "images": []}),
+        %({"type": "poll", "totalVotes": 1, "choices": []}), %({"type": "quiz", "totalVotes": 1, "choices": []}),
+      }.each do |attachment|
+        expect(filtered(attachment)["comments"][0]["attachment"]).to eq(JSON.parse(attachment)), attachment
+      end
+      expect(filtered(nil)).to eq(post_with(nil))
+    end
+
+    it "filters every post of a listing" do
+      listing = JSON.parse(%({"authorId": "#{APPROVED_UCID}", "comments": [
+        {"postId": "a", "attachment": #{video_attachment(APPROVED_VIDEO, APPROVED_UCID)}},
+        {"postId": "b", "attachment": #{video_attachment(OTHER_VIDEO, UNAPPROVED_UCID)}},
+        {"postId": "c"}
+      ]}))
+      result = RM.filter_post_attachments(listing, approval) { |id| resolve(id) }
+      expect(result["comments"].as_a.map(&.["postId"].as_s)).to eq(["a", "b", "c"])
+      expect(result["comments"].as_a.map(&.as_h.has_key?("attachment"))).to eq([true, false, false])
+    end
+  end
+
+  context "playlist listings" do
+    private def iv_playlist(index : Array(Int64)) : InvidiousPlaylist
+      InvidiousPlaylist.new({
+        title: "p", id: "IVPLsynthetic", author: "user@example.com", description: "",
+        video_count: index.size, created: Time.utc, updated: Time.utc,
+        privacy: PlaylistPrivacy::Public, index: index,
+      })
+    end
+
+    it "resolves continuations and counts in the filtered ordering" do
+      # Rows: [unapproved X (index 11), approved A (index 22)]
+      playlist = iv_playlist([11_i64, 22_i64])
+      requested = nil
+      playlist = RM.restrict_playlist(playlist, approval) do |channels|
+        requested = channels
+        [22_i64]
+      end
+
+      expect(requested).to eq([APPROVED_UCID])
+      expect(playlist.approved_channels).to eq([APPROVED_UCID])
+      # Regression: A was at offset 1 of the unfiltered index, which skipped
+      # it once X was filtered out
+      expect(playlist.listing_offset(22_i64)).to eq(0)
+      expect(playlist.listing_offset(11_i64)).to be_nil
+      expect(playlist.listing_offset(nil)).to be_nil
+      # Regression: the count (pagination) was the unfiltered one
+      expect(playlist.video_count).to eq(1)
+    end
+
+    it "has an empty listing when nothing is approved" do
+      playlist = iv_playlist([11_i64])
+      playlist = RM.restrict_playlist(playlist, approval) { |_| [] of Int64 }
+      expect(playlist.video_count).to eq(0)
+    end
+
+    it "is unchanged for unrestricted requesters" do
+      playlist = iv_playlist([11_i64, 22_i64])
+      playlist = RM.restrict_playlist(playlist, nil) { |_| raise "not called" }
+      expect(playlist.approved_channels).to be_nil
+      expect(playlist.video_count).to eq(2)
+      expect(playlist.listing_offset(22_i64)).to eq(1)
+    end
+  end
+
+  context "subscription feed" do
+    private def feed_query(latest_only = false, unseen_only = false, ucids = nil)
+      Invidious::User::Users.subscription_feed_query("subscriptions_view", latest_only: latest_only,
+        unseen_only: unseen_only, watched: ["w1"], limit: 40, offset: 80, ucids: ucids)
+    end
+
+    it "selects the approved channels before the pagination" do
+      # Regression: filtering after LIMIT/OFFSET left short pages and hid
+      # the following ones
+      sql, args = feed_query(ucids: [APPROVED_UCID])
+      expect(sql).to eq("SELECT * FROM subscriptions_view WHERE ucid = ANY ($1::text[]) ORDER BY published DESC LIMIT $2 OFFSET $3")
+      expect(args).to eq([[APPROVED_UCID], 40, 80])
+
+      sql, args = feed_query(unseen_only: true, ucids: [APPROVED_UCID])
+      expect(sql).to eq("SELECT * FROM subscriptions_view WHERE NOT id = ANY ($1::text[]) AND ucid = ANY ($2::text[]) ORDER BY published DESC LIMIT $3 OFFSET $4")
+      expect(args).to eq([["w1"], [APPROVED_UCID], 40, 80])
+
+      sql, args = feed_query(latest_only: true, unseen_only: true, ucids: [] of String)
+      expect(sql).to eq("SELECT DISTINCT ON (ucid) * FROM subscriptions_view WHERE NOT id = ANY ($1::text[]) AND ucid = ANY ($2::text[]) ORDER BY ucid, published DESC")
+      expect(args).to eq([["w1"], [] of String])
+    end
+
+    it "keeps the unrestricted queries" do
+      expect(feed_query).to eq({"SELECT * FROM subscriptions_view ORDER BY published DESC LIMIT $1 OFFSET $2", [40, 80]})
+      expect(feed_query(unseen_only: true)[0]).to eq("SELECT * FROM subscriptions_view WHERE NOT id = ANY ($1::text[]) ORDER BY published DESC LIMIT $2 OFFSET $3")
+      expect(feed_query(latest_only: true)[0]).to eq("SELECT DISTINCT ON (ucid) * FROM subscriptions_view ORDER BY ucid, published DESC")
+      expect(feed_query(latest_only: true, unseen_only: true)[0]).to eq("SELECT DISTINCT ON (ucid) * FROM subscriptions_view WHERE NOT id = ANY ($1::text[]) ORDER BY ucid, published DESC")
+    end
+  end
+
+  context "local search scope" do
+    it "limits a channel: search to that approved channel and never widens it" do
+      two = RM::Approval.new(Set{APPROVED_UCID, "UCsecondapprovedchannel1"})
+      expect(RM.search_channels(two, "").sort).to eq([APPROVED_UCID, "UCsecondapprovedchannel1"].sort)
+      expect(RM.search_channels(two, APPROVED_UCID)).to eq([APPROVED_UCID])
+      # Unapproved or unresolved (name, handle, other case): nothing
+      {UNAPPROVED_UCID, "SomeName", "@handle", APPROVED_UCID.downcase}.each do |channel|
+        expect(RM.search_channels(two, channel)).to be_empty, channel
+      end
+    end
+  end
+
+  context "feed preferences" do
+    it "keeps every feed menu slot whatever the available pages" do
+      # Regression: the slot count followed the available options, so a
+      # disabled page dropped the last saved slot on save
+      expect(Invidious::Frontend::FeedOptions.slot_count(true)).to eq(4)
+      expect(Invidious::Frontend::FeedOptions.slot_count(false)).to eq(2)
+    end
+
+    it "keeps an unavailable saved choice selectable (marked unavailable)" do
+      available = ["", "Popular", "Subscriptions", "Playlists"] # Trending disabled
+      choices = Invidious::Frontend::FeedOptions.choices(available, "Trending")
+      expect(choices).to eq([{"", true}, {"Popular", true}, {"Subscriptions", true}, {"Playlists", true}, {"Trending", false}])
+
+      expect(Invidious::Frontend::FeedOptions.choices(available, "Popular").map(&.[1]).all?).to eq(true)
+      expect(Invidious::Frontend::FeedOptions.choices(available, "").size).to eq(4)
+      expect(Invidious::Frontend::FeedOptions.choices(available, nil).size).to eq(4)
+      # Only known values are echoed back
+      expect(Invidious::Frontend::FeedOptions.choices(available, %("><script>)).size).to eq(4)
     end
   end
 end

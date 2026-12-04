@@ -241,6 +241,18 @@ module Invidious::Database::PlaylistVideos
     return PG_DB.query_all(request, plid, index, limit, offset, as: PlaylistVideo)
   end
 
+  # `index` values of the videos of the given channels, in the order of
+  # `.select` (restricted mode)
+  def select_index_values(plid : String, index : VideoIndex, ucids : Array(String)) : Array(Int64)
+    request = <<-SQL
+      SELECT index FROM playlist_videos
+      WHERE plid = $1 AND ucid = ANY($3)
+      ORDER BY array_position($2, index)
+      SQL
+
+    return PG_DB.query_all(request, plid, index, ucids, as: Int64)
+  end
+
   def select_index(plid : String, vid : String) : Int64?
     request = <<-SQL
       SELECT index FROM playlist_videos

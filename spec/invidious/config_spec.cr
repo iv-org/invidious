@@ -158,6 +158,38 @@ Spectator.describe Config do
       expect(config.restricted_mode_errors).to be_empty
     end
 
+    it "derives companion directness from public_url, not a stale builtin_proxy flag" do
+      # Regression: saving the preferences as an administrator persists
+      # `builtin_proxy: true` (CONFIG.to_yaml). Changing only public_url to
+      # an external URL afterwards left the flag set, so the directly
+      # reachable companion was accepted without request verification.
+      yaml = ->(public_url : String, confirmed : Bool) do
+        <<-YAML
+        invidious_companion_key: "0123456789abcdef"
+        invidious_companion:
+          - private_url: "http://companion:8282/companion"
+            public_url: "#{public_url}"
+            builtin_proxy: true
+        restricted_mode:
+          enabled: true
+          companion_verify_requests: #{confirmed}
+        YAML
+      end
+
+      {
+        "https://companion.example.com/companion", "//companion.example.com/companion",
+        "http://localhost:8282/companion", "/companion/other", "/elsewhere",
+      }.each do |url|
+        config = construct_config(yaml.call(url, false))
+        expect(config.invidious_companion[0].builtin_proxy).to eq(true)
+        expect(config.restricted_mode_errors.size).to eq(1), url
+        expect(construct_config(yaml.call(url, true)).restricted_mode_errors).to be_empty
+      end
+
+      # The built-in proxy path, as persisted by CONFIG.to_yaml
+      expect(construct_config(yaml.call("/companion", false)).restricted_mode_errors).to be_empty
+    end
+
     it "doesn't validate anything while disabled" do
       config = construct_config <<-YAML
         restricted_mode:

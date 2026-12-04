@@ -430,6 +430,8 @@ module Invidious::Routes::Playlists
     if playlist.is_a? InvidiousPlaylist
       page_count = (playlist.video_count / 100).to_i
       page_count += 1 if (playlist.video_count % 100) > 0
+      # Restricted mode (filtered count): an empty listing still has a page 1
+      page_count = 1 if page_count == 0 && playlist.approved_channels
     else
       page_count = (playlist.video_count / 200).to_i
       page_count += 1 if (playlist.video_count % 200) > 0

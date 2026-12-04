@@ -454,8 +454,9 @@ module Invidious::Routes::API::V1::Channels
     # sort_by = env.params.query["sort_by"]?.try &.downcase
 
     begin
+      approval = Invidious::RestrictedMode.approval(env)
       Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, format, thin_mode,
-        hide_continuations: !Invidious::RestrictedMode.approval(env).nil?)
+        hide_continuations: !approval.nil?, approval: approval)
     rescue ex
       return Errors.error_json(500, ex)
     end
@@ -483,17 +484,18 @@ module Invidious::Routes::API::V1::Channels
     end
 
     begin
-      if Invidious::RestrictedMode.approval(env)
+      if approval = Invidious::RestrictedMode.approval(env)
         # The channel was sent by the client: the post is checked before
-        # it is served, see `RestrictedMode.post_attributed?`
-        post = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+        # it is served, see `RestrictedMode.post_attributed?`. Its
+        # attachments are filtered (`RestrictedMode.filter_post_attachments`).
+        post = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode, approval: approval)
         if !Invidious::RestrictedMode.post_attributed?(post, ucid)
           return Invidious::RestrictedMode.denied_body(env)
         end
         return post if format == "json"
       end
 
-      Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, format, thin_mode)
+      Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, format, thin_mode, approval: approval)
     rescue ex
       return Errors.error_json(500, ex)
     end

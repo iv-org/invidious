@@ -243,12 +243,17 @@ module Invidious::RestrictedMode
          "GET /channel/:ucid/podcasts", "GET /channel/:ucid/releases", "GET /channel/:ucid/courses",
          "GET /channel/:ucid/shows", "GET /channel/:ucid/playlists", "GET /channel/:ucid/channels"
       classify_channel(targets, params["ucid"]?, req.route.split('/')[3]?)
-    when .starts_with?("GET /api/v1/channels/:ucid")
-      if req.route == "/api/v1/channels/:ucid/comments" || req.route == "/api/v1/channels/:ucid"
-        classify_channel(targets, params["ucid"]?, nil)
-      else
-        classify_channel(targets, params["ucid"]?, req.route.split('/')[5]?)
-      end
+    when "GET /api/v1/channels/:ucid", "GET /api/v1/channels/:ucid/comments"
+      classify_channel(targets, params["ucid"]?, nil)
+    when "GET /api/v1/channels/:ucid/latest", "GET /api/v1/channels/:ucid/videos",
+         "GET /api/v1/channels/:ucid/shorts", "GET /api/v1/channels/:ucid/streams",
+         "GET /api/v1/channels/:ucid/community", "GET /api/v1/channels/:ucid/posts",
+         "GET /api/v1/channels/:ucid/search",
+         "GET /api/v1/channels/:ucid/podcasts", "GET /api/v1/channels/:ucid/releases",
+         "GET /api/v1/channels/:ucid/courses", "GET /api/v1/channels/:ucid/shows",
+         "GET /api/v1/channels/:ucid/playlists", "GET /api/v1/channels/:ucid/channels"
+      # Each channel API route is listed: one added later has no policy
+      classify_channel(targets, params["ucid"]?, req.route.split('/')[5]?)
     when "GET /api/v1/channels/comments/:ucid", "GET /feed/channel/:ucid"
       targets << Target.new(Kind::Channel, params["ucid"]? || "")
     when "GET /post/:id", "GET /api/v1/post/:id", "GET /api/v1/post/:id/comments"
@@ -488,9 +493,24 @@ module Invidious::RestrictedMode
 
   # Makes the listing of a playlist created on this instance only return
   # the videos of approved channels (playlists can't widen the approved set)
+  #
+  # The video count, the offsets (`page`, `index`, `continuation`) and the
+  # indices of the listing are those of the approved videos, so that
+  # pagination and continuations match the filtered rows.
   def restrict_playlist(playlist : InvidiousPlaylist, approval : Approval?) : InvidiousPlaylist
+    return restrict_playlist(playlist, approval) do |channels|
+      Invidious::Database::PlaylistVideos.select_index_values(playlist.id, playlist.index, channels)
+    end
+  end
+
+  # :ditto:
+  #
+  # The block returns the `index` values of the rows of the given channels,
+  # in playlist order.
+  def restrict_playlist(playlist : InvidiousPlaylist, approval : Approval?, & : Array(String) -> Array(Int64)) : InvidiousPlaylist
     return playlist if approval.nil?
-    playlist.approved_channels = approval.channels.to_a
+    channels = approval.channels.to_a
+    playlist.restrict_to(channels, yield channels)
     return playlist
   end
 
@@ -518,6 +538,57 @@ module Invidious::RestrictedMode
   # :ditto:
   def post_attributed?(post : String, ucid : String) : Bool
     return post_attributed?(JSON.parse(post), ucid)
+  rescue
+    return false
+  end
+
+  # Attachments of a community post that are part of the post itself, not
+  # catalog items (see `Channels::Community.extract_channel_community`)
+  POST_INLINE_ATTACHMENTS = {"image", "multiImage", "poll", "quiz"}
+
+  # Applies the catalog policy to the attachments of community posts (JSON
+  # of `Channels::Community.extract_channel_community`, a listing or a
+  # single post). Being attributed to an approved channel doesn't make what
+  # a post links to approved: a video attachment is only kept when its
+  # channel, resolved server side by *owner* (`RestrictedMode.video_channel`
+  # by default, not the `authorId` sent with it), is approved. Playlists,
+  # unknown and unparsable attachments are removed. The posts are kept.
+  def filter_post_attachments(post : JSON::Any, approval : Approval, &owner : String -> String?) : JSON::Any
+    items = post["comments"]?.try &.as_a?
+    hash = post.as_h?
+    return post if items.nil? || hash.nil?
+
+    filtered = items.map do |item|
+      item_hash = item.as_h?
+      next item if item_hash.nil? || !item_hash.has_key?("attachment")
+      next item if post_attachment_allowed?(item_hash["attachment"], approval, owner)
+      item_hash = item_hash.dup
+      item_hash.delete("attachment")
+      JSON::Any.new(item_hash)
+    end
+
+    hash = hash.dup
+    hash["comments"] = JSON::Any.new(filtered)
+    return JSON::Any.new(hash)
+  end
+
+  # :ditto:
+  def filter_post_attachments(post : String, approval : Approval) : String
+    return filter_post_attachments(JSON.parse(post), approval) { |id| video_channel(id) }.to_json
+  end
+
+  private def post_attachment_allowed?(attachment : JSON::Any, approval : Approval, owner : String -> String?) : Bool
+    type = attachment["type"]?.try &.as_s?
+    return true if POST_INLINE_ATTACHMENTS.includes?(type)
+    return false if type != "video"
+
+    id = attachment["videoId"]?.try &.as_s?
+    return false if id.nil? || !validate_video_id(id)
+    ucid = owner.call(id)
+    return false if !approval.channel?(ucid)
+    # The channel sent with the attachment must agree with the resolved one
+    author = attachment["authorId"]?
+    return author.nil? || author.as_s? == ucid
   rescue
     return false
   end
@@ -577,6 +648,15 @@ module Invidious::RestrictedMode
       kept << item if owner.call(item.id) == ucid
     end
     return kept
+  end
+
+  # Channels searched by the local search of a restricted requester (see
+  # `Routes::Search`). A `channel:` search is limited to that channel when
+  # it is approved (by its channel ID). It is never widened: a channel that
+  # isn't resolved to an approved one searches nothing.
+  def search_channels(approval : Approval, channel : String) : Array(String)
+    return approval.channels.to_a if channel.empty?
+    return approval.channel?(channel) ? [channel] : [] of String
   end
 
   def filter_ucid(items : Array(T), approval : Approval?) : Array(T) forall T
@@ -718,19 +798,42 @@ module Invidious::RestrictedMode
     path = env.request.path
     locale = env.get?("preferences").try &.as(Preferences).locale
 
-    if path.starts_with?("/api/") || path.starts_with?("/companion/") ||
-       {"/latest_version", "/download", "/playlist_ajax", "/subscription_ajax"}.includes?(path)
+    case denied_format(path)
+    in .json?
       env.response.content_type = "application/json"
       body = {error: I18n.translate(locale, DENIED_MESSAGE)}.to_json
-    elsif path.starts_with?("/feed/")
+    in .atom?
       env.response.content_type = "application/atom+xml"
       body = "<error>#{HTML.escape(I18n.translate(locale, DENIED_MESSAGE))}</error>"
-    else
+    in .html?
       body = Errors.error_template_helper(env, 403, DENIED_MESSAGE)
       env.response.content_type = "text/html"
     end
 
     env.response.status_code = 403
     return body
+  end
+
+  enum DeniedFormat
+    Json
+    Atom
+    Html
+  end
+
+  # RSS/Atom feeds (see Routes::Feeds). The other `/feed/` routes
+  # (popular, trending, subscriptions, ...) are browser pages.
+  ATOM_FEED_PREFIXES = {"/feed/channel/", "/feed/private", "/feed/playlist/", "/feed/webhook/"}
+
+  # Format of the refusal of a request for *path*: JSON for the API and
+  # AJAX endpoints, Atom for the RSS feeds, an HTML page otherwise.
+  def denied_format(path : String) : DeniedFormat
+    if path.starts_with?("/api/") || path.starts_with?("/companion/") ||
+       {"/latest_version", "/download", "/playlist_ajax", "/subscription_ajax"}.includes?(path)
+      return DeniedFormat::Json
+    elsif ATOM_FEED_PREFIXES.any? { |prefix| path.starts_with?(prefix) }
+      return DeniedFormat::Atom
+    else
+      return DeniedFormat::Html
+    end
   end
 end
