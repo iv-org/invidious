@@ -96,6 +96,28 @@ private def make_user(email)
   })
 end
 
+# Shape returned by Channels::Community.fetch_channel_community_post: the
+# top level authorId is the requested channel, the post authorId comes from
+# YouTube.
+private def community_post(requested : String, authors : Array(String)) : String
+  JSON.build do |json|
+    json.object do
+      json.field "authorId", requested
+      json.field "singlePost", true
+      json.field "comments" do
+        json.array do
+          authors.each do |author|
+            json.object do
+              json.field "authorId", author
+              json.field "postId", "Ugkx"
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 Spectator.describe Invidious::RestrictedMode do
   context "activation" do
     it "is inactive with the default configuration" do
@@ -482,6 +504,27 @@ Spectator.describe Invidious::RestrictedMode do
 
       expect(RM.filter_ucid(items, approval).map(&.id)).to eq(["a"])
       expect(RM.filter_ucid(items, nil).size).to eq(2)
+    end
+  end
+
+  context "community posts" do
+    it "accepts a post that YouTube attributes to the requested channel" do
+      expect(RM.post_attributed?(community_post(APPROVED_UCID, [APPROVED_UCID]), APPROVED_UCID)).to eq(true)
+    end
+
+    it "refuses a post of another channel requested with an approved ucid" do
+      expect(RM.post_attributed?(community_post(APPROVED_UCID, [UNAPPROVED_UCID]), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?(community_post(APPROVED_UCID, [APPROVED_UCID, UNAPPROVED_UCID]), APPROVED_UCID)).to eq(false)
+    end
+
+    it "fails closed when the post can't be attributed" do
+      expect(RM.post_attributed?(community_post(APPROVED_UCID, [] of String), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?(community_post(APPROVED_UCID, [""]), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?(community_post(UNAPPROVED_UCID, [APPROVED_UCID]), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?(%({"authorId": "#{APPROVED_UCID}"}), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?(%({"comments": [{"authorId": 1}]}), APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?("not json", APPROVED_UCID)).to eq(false)
+      expect(RM.post_attributed?(community_post("", [""]), "")).to eq(false)
     end
   end
 end

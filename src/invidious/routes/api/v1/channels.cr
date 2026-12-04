@@ -473,6 +473,16 @@ module Invidious::Routes::API::V1::Channels
     end
 
     begin
+      if Invidious::RestrictedMode.approval(env)
+        # The channel was sent by the client: the post is checked before
+        # it is served, see `RestrictedMode.post_attributed?`
+        post = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+        if !Invidious::RestrictedMode.post_attributed?(post, ucid)
+          return Invidious::RestrictedMode.denied_body(env)
+        end
+        return post if format == "json"
+      end
+
       Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, format, thin_mode)
     rescue ex
       return Errors.error_json(500, ex)
@@ -495,6 +505,26 @@ module Invidious::Routes::API::V1::Channels
     sort_by ||= "top"
 
     continuation = env.params.query["continuation"]?
+
+    if Invidious::RestrictedMode.approval(env)
+      # Restricted mode: a continuation is an opaque YouTube token that
+      # could lead anywhere, and the channel was sent by the client.
+      # Only the first page of the comments of a post that YouTube
+      # attributes to that channel is served.
+      ucid = env.params.query["ucid"]? || ""
+      if continuation.presence
+        return Invidious::RestrictedMode.denied_body(env)
+      end
+
+      begin
+        post = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+      rescue ex
+        return Errors.error_json(500, ex)
+      end
+      if !Invidious::RestrictedMode.post_attributed?(post, ucid)
+        return Invidious::RestrictedMode.denied_body(env)
+      end
+    end
 
     case continuation
     when nil, ""

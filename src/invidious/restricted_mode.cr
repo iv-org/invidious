@@ -424,6 +424,28 @@ module Invidious::RestrictedMode
     return playlist
   end
 
+  # Community posts are fetched with the channel ID sent by the client
+  # (`ucid` parameter, checked by `check`), and nothing shows that YouTube
+  # verifies that the post belongs to that channel. For a restricted
+  # requester, a post is only served when YouTube attributes it (and
+  # everything returned with it) to that channel. *post* is the JSON
+  # returned by `Channels::Community.fetch_channel_community_post`.
+  def post_attributed?(post : JSON::Any, ucid : String) : Bool
+    return false if ucid.empty? || post["authorId"]?.try(&.as_s?) != ucid
+    items = post["comments"]?.try &.as_a?
+    return false if items.nil? || items.empty?
+    return items.all? { |item| item["authorId"]?.try(&.as_s?) == ucid }
+  rescue
+    return false
+  end
+
+  # :ditto:
+  def post_attributed?(post : String, ucid : String) : Bool
+    return post_attributed?(JSON.parse(post), ucid)
+  rescue
+    return false
+  end
+
   def filter_ucid(items : Array(T), approval : Approval?) : Array(T) forall T
     return items if approval.nil?
     return items.select { |item| approval.channel?(item.ucid) }
@@ -537,7 +559,16 @@ module Invidious::RestrictedMode
     return nil
   end
 
+  # Refuses the request from `before_all` (see `check`)
   def deny(env : HTTP::Server::Context)
+    body = denied_body(env)
+    env.set "halted_status", 403
+    env.set "halted_body", body
+  end
+
+  # Refuses the request from a route handler: sets the status and the
+  # content type, and returns the body.
+  def denied_body(env : HTTP::Server::Context) : String
     path = env.request.path
     locale = env.get?("preferences").try &.as(Preferences).locale
 
@@ -553,7 +584,7 @@ module Invidious::RestrictedMode
       env.response.content_type = "text/html"
     end
 
-    env.set "halted_status", 403
-    env.set "halted_body", body
+    env.response.status_code = 403
+    return body
   end
 end

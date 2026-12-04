@@ -381,7 +381,11 @@ https_only: false
 ##    show/channel tabs, URL resolution, the cross-instance redirect, the
 ##    notification stream and data imports are refused, even when the
 ##    corresponding pages are enabled,
-##  - /search only searches the approved channels (locally); recommendations,
+##  - community posts are only shown when YouTube attributes them to the
+##    approved channel given in the link (`ucid`); only the first page of
+##    their comments is shown,
+##  - /search only searches the approved channels (locally, up to page
+##    500); recommendations,
 ##    subscription feeds, notifications and playlists created on this
 ##    instance only list approved channels,
 ##  - subscribing and adding videos to playlists is limited to approved

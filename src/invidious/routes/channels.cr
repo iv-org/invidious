@@ -316,6 +316,12 @@ module Invidious::Routes::Channels
 
     post_response = JSON.parse(post_response)
 
+    # Restricted mode: the channel was sent by the client, see
+    # `RestrictedMode.post_attributed?`
+    if Invidious::RestrictedMode.approval(env) && !Invidious::RestrictedMode.post_attributed?(post_response, ucid)
+      return Invidious::RestrictedMode.denied_body(env)
+    end
+
     if nojs
       comments = Comments.fetch_community_post_comments(ucid, id)
       comment_html = JSON.parse(Comments.parse_youtube(id, comments, "html", locale, thin_mode, is_post: true))["contentHtml"]
