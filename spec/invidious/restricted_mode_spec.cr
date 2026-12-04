@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../parsers_helper"
 require "../../src/invidious/jobs.cr"
 require "../../src/invidious/jobs/*"
 require "../../src/invidious/config.cr"
@@ -11,10 +12,6 @@ require "../../src/invidious/frontend/comments_youtube.cr"
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
   CONFIG = Config.from_yaml("")
-{% end %}
-
-{% if !@type.has_constant?("LOGGER") %}
-  LOGGER = Invidious::LogHandler.new(File.open(File::NULL, "w"), LogLevel::Off)
 {% end %}
 
 {% if !@type.has_constant?("MAX_ITEMS_PER_PAGE") %}
