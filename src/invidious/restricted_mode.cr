@@ -58,7 +58,7 @@ module Invidious::RestrictedMode
     body : URI::Params = URI::Params.new,
     json_video_id : String? = nil,
     raw_query : String = "",
-    raw_body : String = "",
+    raw_body : String? = "",
     content_type : String? = nil
 
   # Approved channels, as seen by the current requester
@@ -281,36 +281,26 @@ module Invidious::RestrictedMode
   #  Continuation tokens
   # -------------------
 
-  # Routes that send the `continuation` parameter to YouTube as a browse
-  # request (`Channel::Tabs`): the token must be a browse request of the
-  # channel of the path, for the tab the route lists. The value is the field
-  # of the tab message in the `params` of the request, as built by
-  # `Channel::Tabs.make_initial_*_ctoken` (videos: 15, shorts: 10, live
-  # streams: 14).
+  # Channel routes that send the `continuation` parameter to YouTube as a
+  # browse request: the tabs (`Channel::Tabs`, or
+  # `Channels::Playlists.fetch_channel_playlists` for auto-generated
+  # channels) and the community (`Channels::Community`).
   #
-  # The home and videos pages of auto-generated channels send it to
-  # `Channels::Playlists.fetch_channel_playlists` instead: those tokens come
-  # from YouTube and their shape can't be derived from the code, so they
-  # are refused (no "load more" there for restricted requesters).
-  CHANNEL_BROWSE_CONTINUATION_TABS = {
-    "GET /channel/:ucid"                 => 15_i64,
-    "GET /channel/:ucid/home"            => 15_i64,
-    "GET /channel/:ucid/videos"          => 15_i64,
-    "GET /channel/:ucid/shorts"          => 10_i64,
-    "GET /channel/:ucid/streams"         => 14_i64,
-    "GET /api/v1/channels/:ucid/videos"  => 15_i64,
-    "GET /api/v1/channels/:ucid/shorts"  => 10_i64,
-    "GET /api/v1/channels/:ucid/streams" => 14_i64,
-  }
-
-  # Routes that send the `continuation` parameter as the `params` of a
-  # browse request of the channel of the path
-  # (`Channels::Community.fetch_channel_community`). The cursor is opaque
-  # YouTube data (see `Channels::Community.extract_channel_community_cursor`)
-  # that can name any post: it is refused for restricted requesters, like
-  # the continuations of post comments.
-  CHANNEL_CURSOR_CONTINUATION_ROUTES = Set{
+  # The tokens of the following pages are returned by YouTube, and their
+  # payload (cursors, nested messages) is opaque: nothing in the token
+  # proves that the page it leads to belongs to the channel of the path (a
+  # channel can be referred to by other means than its `UC` ID, e.g. binary
+  # or internal identifiers). They are refused for restricted requesters,
+  # who only get the first page of these tabs (whose request is built by
+  # this instance), until the tokens can be bound to the channel (e.g. by
+  # signing the ones the instance hands out). See
+  # `RestrictedMode.hide_continuation`.
+  CHANNEL_CONTINUATION_ROUTES = Set{
+    "GET /channel/:ucid", "GET /channel/:ucid/home", "GET /channel/:ucid/videos",
+    "GET /channel/:ucid/shorts", "GET /channel/:ucid/streams",
     "GET /channel/:ucid/community", "GET /channel/:ucid/posts",
+    "GET /api/v1/channels/:ucid/videos", "GET /api/v1/channels/:ucid/shorts",
+    "GET /api/v1/channels/:ucid/streams",
     "GET /api/v1/channels/:ucid/community", "GET /api/v1/channels/:ucid/posts",
   }
 
@@ -335,10 +325,10 @@ module Invidious::RestrictedMode
 
   # The `continuation` parameter is an opaque YouTube token that is sent as
   # is to YouTube: it could lead to the content of any channel or video.
-  # For a restricted requester it is only accepted when it is bound to the
-  # approved channel or video of the path, see the `*_continuation_bound?`
-  # methods. Any other route with a channel target that isn't known to
-  # ignore it refuses it (fail closed).
+  # For a restricted requester it is refused on channel routes (see
+  # `CHANNEL_CONTINUATION_ROUTES`), only accepted on video comments when it
+  # is bound to the approved video of the path, and refused by any other
+  # route with a channel target that isn't known to ignore it (fail closed).
   private def check_continuation(targets : Array(Target), key : String, req : RequestView)
     return if !req.query.has_key?("continuation")
 
@@ -346,9 +336,7 @@ module Invidious::RestrictedMode
     token = values.size == 1 ? values[0] : nil
 
     bound =
-      if tab = CHANNEL_BROWSE_CONTINUATION_TABS[key]?
-        token && channel_continuation_bound?(token, req.params["ucid"]? || "", tab)
-      elsif CHANNEL_CURSOR_CONTINUATION_ROUTES.includes?(key)
+      if CHANNEL_CONTINUATION_ROUTES.includes?(key)
         false
       elsif VIDEO_COMMENTS_CONTINUATION_ROUTES.includes?(key)
         token && comments_continuation_bound?(token, req.params["id"]? || "")
@@ -364,72 +352,7 @@ module Invidious::RestrictedMode
     targets << Target.new(Kind::Deny) if !bound
   end
 
-  # Field of the continuation of a browse request (`BrowseEndpoint`): the
-  # browse ID (2), params (3) and a client side identifier (35).
-  BROWSE_CONTINUATION_FIELD  = 80226972_i64
-  BROWSE_CONTINUATION_FIELDS = {2_i64, 3_i64, 35_i64}
-
-  CHANNEL_ID_REGEX = /UC[A-Za-z0-9_-]{22}/
-
-  # A channel ID that isn't part of a longer word (e.g. of base64 text)
-  STANDALONE_CHANNEL_ID_REGEX = /(?<![A-Za-z0-9_-])UC[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/
-
   VIDEO_ID_REGEX = /\A[A-Za-z0-9_-]{11}\z/
-
-  # Tab part of the client side identifier of a browse request (`videos102`)
-  BROWSE_FEED_SUFFIX_REGEX = /\A[a-z0-9]{0,16}\z/
-
-  # Whether *token* is the continuation of the tab *tab* (see
-  # `CHANNEL_BROWSE_CONTINUATION_TABS`) of the channel *ucid*: a single
-  # browse request, whose browse ID (given once) is *ucid*, whose params
-  # (given once) are exactly `{110: {3: {<tab>: message}}}` like the ones
-  # built by `Channel::Tabs`, without unknown fields, and that doesn't
-  # mention any other channel.
-  def channel_continuation_bound?(token : String, ucid : String, tab : Int64) : Bool
-    return false if !CHANNEL_ID_REGEX.matches?(ucid)
-    return false if (bytes = decode_token(token)).nil?
-    return false if (top = parse_protobuf(bytes)).nil?
-    return false if top.size != 1 || top[0].number != BROWSE_CONTINUATION_FIELD || !top[0].wire_type.length_delimited?
-    return false if (browse = parse_protobuf(top[0].data)).nil?
-    return false if !browse.all? { |field| field.wire_type.length_delimited? && BROWSE_CONTINUATION_FIELDS.includes?(field.number) }
-
-    browse_ids = browse.select { |field| field.number == 2 }
-    return false if browse_ids.size != 1 || String.new(browse_ids[0].data) != ucid
-
-    # Client side identifier ("browse-feed<channel ID><tab>"): same channel,
-    # and a suffix too short to hide anything
-    identifiers = browse.select { |field| field.number == 35 }
-    return false if identifiers.size > 1
-    identifiers.each do |field|
-      text = String.new(field.data)
-      return false if !text.valid_encoding? || !text.starts_with?("browse-feed#{ucid}")
-      return false if !BROWSE_FEED_SUFFIX_REGEX.matches?(text[("browse-feed#{ucid}".size)..])
-    end
-
-    # Params: the tab of the route, nothing else
-    params = browse.select { |field| field.number == 3 }
-    return false if params.size != 1
-    return false if (message = tab_message(params[0].data, tab)).nil?
-
-    return only_channel?(message, ucid)
-  end
-
-  # The tab message of channel tab *params* (`{110: {3: {<tab>: message}}}`,
-  # base64 text, see `Channel::Tabs.channel_ctoken_wrap`), or nil when the
-  # params are anything else.
-  private def tab_message(params : Bytes, tab : Int64) : Bytes?
-    text = String.new(params)
-    return nil if !text.valid_encoding? || (data = decode_token(text)).nil?
-
-    {110_i64, 3_i64, tab}.each do |number|
-      fields = parse_protobuf(data)
-      return nil if fields.nil? || fields.size != 1
-      return nil if fields[0].number != number || !fields[0].wire_type.length_delimited?
-      data = fields[0].data
-    end
-
-    return parse_protobuf(data).nil? ? nil : data
-  end
 
   # Whether *token* is a continuation of the comments of the video *id*
   # (see `Comments.produce_continuation`): the video (given once) is *id*,
@@ -456,19 +379,7 @@ module Invidious::RestrictedMode
     return texts.none? { |text| VIDEO_ID_REGEX.matches?(text) && text != id }
   end
 
-  # No other channel ID is mentioned in the token (in its fields, nested
-  # messages, or base64 or percent encoded nested data), and nothing in it
-  # that could hide one is unreadable.
-  private def only_channel?(bytes : Bytes, ucid : String) : Bool
-    texts = [] of String
-    return false if !collect_texts(bytes, texts, CHANNEL_ID_SIZE)
-    return texts.all? do |text|
-      text.scan(STANDALONE_CHANNEL_ID_REGEX).all? { |match| match[0] == ucid }
-    end
-  end
-
-  private CHANNEL_ID_SIZE = 24
-  private VIDEO_ID_SIZE   = 11
+  private VIDEO_ID_SIZE = 11
 
   # Nesting levels (messages, base64 or percent encoded data) and texts
   # read in a token before giving up (and refusing it)
@@ -658,8 +569,9 @@ module Invidious::RestrictedMode
     when {"GET", "latest_version"}
       targets << video_target(single_param(req.raw_query, "id"))
     when {"POST", "download"}
-      if urlencoded?(req.content_type)
-        targets << video_target(single_param(req.raw_body, "id"))
+      raw_body = req.raw_body
+      if urlencoded?(req.content_type) && raw_body
+        targets << video_target(single_param(raw_body, "id"))
       else
         targets << Target.new(Kind::Deny)
       end
@@ -785,6 +697,28 @@ module Invidious::RestrictedMode
     return false
   end
 
+  # Continuation token handed out with a channel listing: none for a
+  # restricted requester, who can't follow it (see
+  # `CHANNEL_CONTINUATION_ROUTES`).
+  def hide_continuation(continuation : String?, approval : Approval?) : String?
+    return approval.nil? ? continuation : nil
+  end
+
+  # Results of the search inside a channel (`/api/v1/channels/:ucid/search`)
+  # for a restricted requester: only the videos that are attributed to the
+  # (approved) channel searched. Channels, playlists and hashtags, and
+  # videos of any other channel (e.g. featured or collaborations), are
+  # removed.
+  def filter_channel_search(items : Array(SearchItem) | Array(ChannelVideo), ucid : String, approval : Approval?) : Array(SearchItem) | Array(ChannelVideo)
+    return items if approval.nil?
+    kept = [] of SearchItem
+    return kept if !approval.channel?(ucid) || !items.is_a?(Array(SearchItem))
+    items.each do |item|
+      kept << item if item.is_a?(SearchVideo) && item.ucid == ucid
+    end
+    return kept
+  end
+
   def filter_ucid(items : Array(T), approval : Approval?) : Array(T) forall T
     return items if approval.nil?
     return items.select { |item| approval.channel?(item.ucid) }
@@ -860,7 +794,7 @@ module Invidious::RestrictedMode
       body: form_body(env),
       json_video_id: json_video_id(env),
       raw_query: env.request.query || "",
-      raw_body: companion_raw_body(env),
+      raw_body: companion_raw_body(env.request),
       content_type: env.request.headers["Content-Type"]?,
     )
 
@@ -877,22 +811,35 @@ module Invidious::RestrictedMode
     return false
   end
 
+  # Request bodies are only read for the routes whose check needs them
+  # (see `.classify`).
   private def form_body(env : HTTP::Server::Context) : URI::Params
-    return URI::Params.new if env.request.method != "POST" || env.request.path.starts_with?("/companion/")
+    return URI::Params.new if env.request.method != "POST" || env.route.path != "/download"
     return env.params.body
   end
 
+  # Largest body of a checked companion request (a form with a video ID)
+  MAX_COMPANION_BODY_SIZE = 16 * 1024
+
   # Companion requests bodies are forwarded as-is to Invidious companion:
-  # read the body without consuming it.
-  private def companion_raw_body(env : HTTP::Server::Context) : String
-    return "" if env.request.method != "POST" || !env.request.path.starts_with?("/companion/")
-    raw = env.request.body.try &.gets_to_end || ""
-    env.request.body = IO::Memory.new(raw)
+  # read the body without consuming it. Only the bodies of the companion
+  # endpoints that are checked are read, up to `MAX_COMPANION_BODY_SIZE`
+  # bytes; nil (refused) when it is larger.
+  def companion_raw_body(request : HTTP::Request) : String?
+    return "" if request.method != "POST" || request.path != "/companion/download"
+    return "" if !urlencoded?(request.headers["Content-Type"]?)
+    return nil if (request.content_length || 0) > MAX_COMPANION_BODY_SIZE
+
+    body = request.body
+    return "" if body.nil?
+    raw = IO::Sized.new(body, MAX_COMPANION_BODY_SIZE + 1).gets_to_end
+    return nil if raw.bytesize > MAX_COMPANION_BODY_SIZE
+    request.body = IO::Memory.new(raw)
     return raw
   end
 
   private def json_video_id(env : HTTP::Server::Context) : String?
-    return nil if env.request.method != "POST" || !env.request.path.starts_with?("/api/v1/auth/playlists/")
+    return nil if env.request.method != "POST" || env.route.path != "/api/v1/auth/playlists/:plid/videos"
     return env.params.json["videoId"]?.try &.as?(String)
   rescue
     return nil

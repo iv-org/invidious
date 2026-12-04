@@ -175,6 +175,9 @@ module Invidious::Routes::API::V1::Channels
       end
     end
 
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
+
     return JSON.build do |json|
       json.object do
         json.field "videos" do
@@ -221,6 +224,9 @@ module Invidious::Routes::API::V1::Channels
       end
     end
 
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
+
     return JSON.build do |json|
       json.object do
         json.field "videos" do
@@ -266,6 +272,9 @@ module Invidious::Routes::API::V1::Channels
         return Errors.error_json(500, ex)
       end
     end
+
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
 
     return JSON.build do |json|
       json.object do
@@ -584,6 +593,11 @@ module Invidious::Routes::API::V1::Channels
     rescue ex
       return Errors.error_json(400, ex)
     end
+
+    # Restricted mode: only the videos of the (approved) channel searched
+    search_results = Invidious::RestrictedMode.filter_channel_search(
+      search_results, query.channel, Invidious::RestrictedMode.approval(env)
+    )
 
     JSON.build do |json|
       json.array do

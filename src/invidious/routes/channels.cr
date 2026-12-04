@@ -59,6 +59,9 @@ module Invidious::Routes::Channels
       end
     end
 
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
+
     selected_tab = Frontend::ChannelPage::TabsAvailable::Videos
     templated "channel"
   end
@@ -94,6 +97,9 @@ module Invidious::Routes::Channels
       )
     end
 
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
+
     selected_tab = Frontend::ChannelPage::TabsAvailable::Shorts
     templated "channel"
   end
@@ -128,6 +134,9 @@ module Invidious::Routes::Channels
         channel, continuation: continuation, sort_by: sort_by
       )
     end
+
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
 
     selected_tab = Frontend::ChannelPage::TabsAvailable::Streams
     templated "channel"
