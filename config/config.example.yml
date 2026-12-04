@@ -361,8 +361,13 @@ https_only: false
 ##    import). Disabled by default: any subscription of an administrator,
 ##    including accidental ones, would then be approved.
 ##
-## Administrators are not restricted. Other accounts (e.g. a child's
-## account) can not change the approved set.
+## Administrators are not restricted (`admins` is matched without regard
+## to case). Other accounts (e.g. a child's account) can not change the
+## approved set.
+##
+## The channels of `allowed_channels` are added to the channel refresh on
+## startup, so that their videos are fetched (needs `channel_threads` > 0)
+## and can be found by the local search.
 ##
 ## While enabled, for restricted users:
 ##

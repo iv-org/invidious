@@ -90,9 +90,29 @@ module Invidious::RestrictedMode
     return channels
   end
 
+  # The local search only reads the videos stored for the channels that
+  # RefreshChannelsJob refreshes, i.e. the channels of the `channels` table.
+  # Allowed channels nobody is subscribed to aren't in it: add them, so
+  # their videos are fetched and can be searched.
+  def register_allowed_channels(config : Config = CONFIG) : Int64
+    return 0_i64 if !active?(config)
+    return Invidious::Database::Channels.insert_missing(config.restricted_mode.allowed_channels)
+  end
+
+  # Account emails are stored lowercase (see Routes::Login), `admins` is
+  # matched without regard to case.
   def admin?(user : Invidious::User?, config : Config = CONFIG) : Bool
     return false if user.nil?
-    return config.admins.includes?(user.email)
+    return admin_email?(user.email, config)
+  end
+
+  def admin_email?(email : String, config : Config = CONFIG) : Bool
+    return admin_emails(config).includes?(email.downcase)
+  end
+
+  # The `admins` emails, lowercase
+  def admin_emails(config : Config = CONFIG) : Array(String)
+    return config.admins.map(&.downcase).uniq!
   end
 
   # Routes that are allowed as-is: they don't return YouTube content, only
@@ -437,7 +457,7 @@ module Invidious::RestrictedMode
 
     admin_subscriptions = [] of String
     if use_admin_subscriptions?
-      admin_subscriptions = Invidious::Database::Users.select_subscriptions_union(CONFIG.admins)
+      admin_subscriptions = Invidious::Database::Users.select_subscriptions_union(admin_emails)
     end
 
     approval = Approval.new(approved_channels(CONFIG, admin_subscriptions))

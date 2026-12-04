@@ -216,6 +216,13 @@ if Invidious::RestrictedMode.active?
      (!Invidious::RestrictedMode.use_admin_subscriptions? || CONFIG.admins.empty?)
     puts "Restricted mode: WARNING: no channel can be approved, nothing can be watched."
   end
+  if (added = Invidious::RestrictedMode.register_allowed_channels) > 0
+    puts "Restricted mode: #{added} channel(s) of restricted_mode.allowed_channels added to the channel refresh."
+  end
+  if CONFIG.channel_threads <= 0
+    puts "Restricted mode: WARNING: channel_threads is 0, the videos of the approved channels " \
+         "are not fetched and the local search can't find new videos."
+  end
   STDOUT.flush
 end
 

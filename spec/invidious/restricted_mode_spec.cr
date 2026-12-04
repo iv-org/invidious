@@ -130,6 +130,16 @@ Spectator.describe Invidious::RestrictedMode do
       expect(RM.admin?(make_user("child"), config)).to eq(false)
       expect(RM.admin?(nil, config)).to eq(false)
     end
+
+    it "matches administrators without regard to case" do
+      # Account emails are stored lowercase
+      config = restricted_config("admins: [\"Parent@Example.com\"]")
+
+      expect(RM.admin?(make_user("parent@example.com"), config)).to eq(true)
+      expect(RM.admin_email?("PARENT@example.COM", config)).to eq(true)
+      expect(RM.admin_email?("child@example.com", config)).to eq(false)
+      expect(RM.admin_emails(config)).to eq(["parent@example.com"])
+    end
   end
 
   context "approved channels" do

@@ -228,13 +228,14 @@ module Invidious::Database::Users
 
   # Union of the subscriptions of the given accounts (used by the
   # restricted mode to compute the channels approved by administrators).
+  # *emails* must be lowercase: emails are matched case-insensitively.
   def select_subscriptions_union(emails : Array(String)) : Array(String)
     return [] of String if emails.empty?
 
     request = <<-SQL
       SELECT DISTINCT UNNEST(subscriptions)
       FROM users
-      WHERE email = ANY($1)
+      WHERE lower(email) = ANY($1)
       SQL
 
     return PG_DB.query_all(request, emails, as: String)
