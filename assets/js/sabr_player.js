@@ -443,6 +443,10 @@ var SABRPlayer = (function () {
     videoElement = document.createElement('video');
     // Playback is started explicitly after load, and only when autoplay is on.
     videoElement.autoplay = false;
+    // Like the classic player: iPhone Safari would otherwise switch to its own
+    // full-screen player on play, without the Shaka controls
+    videoElement.playsInline = true;
+    videoElement.setAttribute('playsinline', '');
     videoElement.style.width = '100%';
     videoElement.style.height = '100%';
     videoElement.style.backgroundColor = '#000';
