@@ -730,6 +730,10 @@ var SABRPlayer = (function () {
     return Promise.resolve(!!(window.MediaSource && MediaSource.isTypeSupported(mimeType)));
   }
 
+  function hasByteRange(range) {
+    return !!range && isFinite(range.start) && isFinite(range.end) && range.end >= range.start;
+  }
+
   // Shaka plays a single video codec family, so the preferred codec hides the
   // qualities only other codecs have (u7MTwS99Tq8: VP9 stops at 360p, H.264 goes
   // to 1080p). Like youtube.com, use a codec that covers the best quality this
@@ -743,7 +747,9 @@ var SABRPlayer = (function () {
     var decodable = false;
     await Promise.all(adaptiveFormats.map(function (fmt) {
       var family = fmt.height ? codecFamily(fmt.mime_type) : null;
-      if (!family) return null;
+      // Same rule as sabr_manifest_parser.js: a format without init/index ranges
+      // isn't in the manifest, so it must not decide the codec family
+      if (!family || !hasByteRange(fmt.init_range) || !hasByteRange(fmt.index_range)) return null;
       return canDecode(fmt).then(function (ok) {
         if (!ok) return;
         decodable = true;
