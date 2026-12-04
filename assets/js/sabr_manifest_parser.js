@@ -206,7 +206,9 @@
         label = 'Stable Volume';
       } else if (format.isVoiceBoost) {
         label = 'Voice Boost';
-      } else {
+      } else if (roles.length === 0 || roles[0] === 'main') {
+        // Not for a dub, a descriptive or a secondary track without a name: the
+        // menu then shows its language
         label = 'Original';
       }
     }
