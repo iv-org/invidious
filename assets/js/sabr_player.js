@@ -1418,15 +1418,18 @@ var SABRPlayer = (function () {
         reloadOptions.startPaused = wasPaused;
         reloadOptions.autoplay = !wasPaused;
       }
+      // Before the load completed, the player hasn't applied the requested settings
+      // yet (quality, audio track, loop, speed): keep the copied options then.
+      var loaded = loadedVideoId !== null;
       // Keep the quality mode the viewer may have changed in the menu: Auto, or the
       // resolution picked (the closest one at or below it if it's gone)
-      if (player && !(currentLoadOptions && currentLoadOptions.listen)) {
+      if (loaded && player && !(currentLoadOptions && currentLoadOptions.listen)) {
         var activeTrack = player.getVariantTracks().find(function (t) { return t.active; });
         if (player.getConfiguration().abr.enabled) reloadOptions.qualityPreference = 'auto';
         else if (activeTrack && activeTrack.height) reloadOptions.qualityPreference = String(activeTrack.height);
       }
       // ...and the audio track (e.g. a dub chosen in the audio menu)
-      var activeAudio = player && player.getVariantTracks().find(function (t) { return t.active; });
+      var activeAudio = loaded && player && player.getVariantTracks().find(function (t) { return t.active; });
       if (activeAudio) {
         reloadOptions.audioSelection = {
           videoId: currentVideoId,
@@ -1436,7 +1439,7 @@ var SABRPlayer = (function () {
           channelCount: activeAudio.channelsCount || 0
         };
       }
-      if (videoElement) {
+      if (loaded && videoElement) {
         reloadOptions.loop = videoElement.loop;
         // Shaka sets the element's rate to 0 while buffering: read the rate it
         // restores afterwards, and keep the previous speed if it has none
