@@ -382,15 +382,16 @@ https_only: false
 ##    notification stream and data imports are refused, even when the
 ##    corresponding pages are enabled,
 ##  - community posts are only shown when YouTube attributes them to the
-##    approved channel given in the link (`ucid`); only the first page of
-##    their comments is shown,
-##  - "load more" continuation tokens (`continuation` parameter) are only
-##    accepted when they are bound to the approved channel or video of the
-##    link: channel videos/shorts/streams tokens must be a browse request of
-##    that channel, posts tab cursors and video comments tokens must not
-##    name another channel or video. Tokens that can't be decoded are
-##    refused (403), as are the tokens of community post comments (no
-##    "load more" there) and of any other channel route,
+##    approved channel given in the link (`ucid`),
+##  - only the first page is available where the following pages are
+##    reached with a YouTube cursor (`continuation` parameter): the channel
+##    tabs (home, videos, shorts, streams), the community/posts tab, the
+##    comments of a video and the comments of a community post. No "load
+##    more" link is offered there, comment replies are not available (they
+##    are loaded with a cursor too), and a request that carries a
+##    `continuation` parameter is refused (403), whatever its value, as on
+##    any other channel route that reads it. These cursors are opaque: this
+##    instance can not tell which channel or video they lead to,
 ##  - /search only searches the approved channels (locally, up to page
 ##    500); recommendations,
 ##    subscription feeds, notifications and playlists created on this
@@ -423,10 +424,10 @@ https_only: false
 ##    allowed. Invidious can't verify this setting,
 ##  - companion must not be reachable by users other than through
 ##    Invidious (or with request verification enabled),
-##  - continuation tokens are bound to a channel or video by the IDs they
-##    contain (the token formats are YouTube's, not documented); a
-##    "load more" token whose format changes is refused, so restricted
-##    users may lose "load more" on those pages.
+##  - restricted users can not page past the first page of the channel
+##    tabs, community posts and comments, nor read comment replies (see
+##    above): older videos of an approved channel are only reachable
+##    through /search, which pages through the videos stored locally.
 ##
 ## Accepted values:
 ##   enabled: true, false (default: false)

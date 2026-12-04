@@ -72,8 +72,9 @@ struct Invidious::User
             index:          Random::Secure.rand(0_i64..Int64::MAX),
           })
 
-          Invidious::Database::PlaylistVideos.insert(playlist_video)
-          Invidious::Database::Playlists.update_video_added(playlist.id, playlist_video.index)
+          # Row and playlist index are written together, under the lock of
+          # the playlist; stop if the playlist was deleted in the meantime
+          break if !Invidious::Database::Playlists.append_video(playlist_video)
         end
       end
 
@@ -151,8 +152,10 @@ struct Invidious::User
               index:          Random::Secure.rand(0_i64..Int64::MAX),
             })
 
-            Invidious::Database::PlaylistVideos.insert(playlist_video)
-            Invidious::Database::Playlists.update_video_added(playlist.id, playlist_video.index)
+            # Row and playlist index are written together, under the lock
+            # of the playlist; stop if the playlist was deleted in the
+            # meantime
+            break if !Invidious::Database::Playlists.append_video(playlist_video)
           end
         end
       end

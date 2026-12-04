@@ -298,7 +298,14 @@ module Invidious::Routes::API::V1::Authenticated
       return Errors.error_json(403, "Invalid user")
     end
 
-    Invidious::Database::Playlists.delete(plid)
+    # The owner is checked again under the lock of the playlist
+    case Invidious::Database::Playlists.delete(plid, user.email)
+    in .deleted?
+    in .not_owner?
+      return Errors.error_json(403, "Invalid user")
+    in .not_found?
+      return Errors.error_json(404, "Playlist does not exist.")
+    end
 
     env.response.status_code = 204
   end
@@ -326,7 +333,11 @@ module Invidious::Routes::API::V1::Authenticated
 
     # Prevent duplicate videos in the same playlist (checked before the
     # length limit: a video that is already there is a 409 even when the
-    # playlist is full)
+    # playlist is full).
+    #
+    # This first check only spares the request to YouTube below: it is made
+    # again, on the current state of the playlist, by
+    # `Database::Playlists.add_video`.
     check = Invidious::Playlists::Playlists.add_video_check(playlist.index.size, CONFIG.playlist_length_limit) do
       !Invidious::Database::PlaylistVideos.select_index(plid, video_id).nil?
     end
@@ -358,14 +369,26 @@ module Invidious::Routes::API::V1::Authenticated
       index:          Random::Secure.rand(0_i64..Int64::MAX),
     })
 
-    Invidious::Database::PlaylistVideos.insert(playlist_video)
-    Invidious::Database::Playlists.update_video_added(plid, playlist_video.index)
+    # Owner, duplicate and length limit are checked again and the video is
+    # added in one transaction, under the lock of the playlist
+    added = Invidious::Database::Playlists.add_video(playlist_video, user.email, CONFIG.playlist_length_limit)
+    case added.status
+    in .added?
+    in .duplicate?
+      return Errors.error_json(409, "Video already exists in this playlist")
+    in .full?
+      return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
+    in .not_owner?
+      return Errors.error_json(403, "Invalid user")
+    in .not_found?
+      return Errors.error_json(404, "Playlist does not exist.")
+    end
 
     env.response.headers["Location"] = "#{HOST_URL}/api/v1/auth/playlists/#{plid}/videos/#{playlist_video.index.to_u64.to_s(16).upcase}"
     env.response.status_code = 201
 
     JSON.build do |json|
-      playlist_video.to_json(json, index: playlist.index.size)
+      playlist_video.to_json(json, index: added.position)
     end
   end
 
@@ -389,8 +412,17 @@ module Invidious::Routes::API::V1::Authenticated
       return Errors.error_json(404, "Playlist does not contain index")
     end
 
-    Invidious::Database::PlaylistVideos.delete(index, plid)
-    Invidious::Database::Playlists.update_video_removed(plid, index)
+    # Owner and index are checked again and the video is removed in one
+    # transaction, under the lock of the playlist
+    case Invidious::Database::Playlists.remove_video(plid, user.email, index)
+    in .removed?
+    in .missing?
+      return Errors.error_json(404, "Playlist does not contain index")
+    in .not_owner?
+      return Errors.error_json(403, "Invalid user")
+    in .not_found?
+      return Errors.error_json(404, "Playlist does not exist.")
+    end
 
     env.response.status_code = 204
   end

@@ -132,7 +132,10 @@ module Invidious::Routes::Playlists
       return env.redirect referer
     end
 
-    Invidious::Database::Playlists.delete(plid)
+    # The owner is checked again under the lock of the playlist
+    if !Invidious::Database::Playlists.delete(plid, user.email).deleted?
+      return env.redirect referer
+    end
 
     env.redirect "/feed/playlists"
   end
@@ -333,7 +336,11 @@ module Invidious::Routes::Playlists
 
       # Prevent duplicate videos in the same playlist (checked before the
       # length limit: a video that is already there is a no-op even when
-      # the playlist is full)
+      # the playlist is full).
+      #
+      # This first check only spares the request to YouTube below: it is
+      # made again, on the current state of the playlist, by
+      # `Database::Playlists.add_video`.
       check = Invidious::Playlists::Playlists.add_video_check(playlist.index.size, CONFIG.playlist_length_limit) do
         !Invidious::Database::PlaylistVideos.select_index(playlist_id, video_id).nil?
       end
@@ -377,16 +384,52 @@ module Invidious::Routes::Playlists
         index:          Random::Secure.rand(0_i64..Int64::MAX),
       })
 
-      Invidious::Database::PlaylistVideos.insert(playlist_video)
-      Invidious::Database::Playlists.update_video_added(playlist_id, playlist_video.index)
+      # Owner, duplicate and length limit are checked again and the video
+      # is added in one transaction, under the lock of the playlist
+      case Invidious::Database::Playlists.add_video(playlist_video, user.email, CONFIG.playlist_length_limit).status
+      in .added?
+      in .duplicate?
+        if redirect
+          return env.redirect referer
+        else
+          return Errors.error_json(409, "Video already exists in this playlist")
+        end
+      in .full?
+        if redirect
+          return Errors.error_template(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
+        else
+          return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
+        end
+      in .not_found?
+        return Errors.error_json(404, "Playlist does not exist.")
+      in .not_owner?
+        if redirect
+          return Errors.error_template(400, "Invalid user")
+        else
+          return Errors.error_json(400, "Invalid user")
+        end
+      end
     when "remove_video"
       index = env.params.query["set_video_id"].to_i64?
       if index.nil? || !playlist.index.includes? index
         return Errors.error_json(404, "Playlist does not contain index")
       end
 
-      Invidious::Database::PlaylistVideos.delete(index, playlist_id)
-      Invidious::Database::Playlists.update_video_removed(playlist_id, index)
+      # Owner and index are checked again and the video is removed in one
+      # transaction, under the lock of the playlist
+      case Invidious::Database::Playlists.remove_video(playlist_id, user.email, index)
+      in .removed?
+      in .missing?
+        return Errors.error_json(404, "Playlist does not contain index")
+      in .not_found?
+        return Errors.error_json(404, "Playlist does not exist.")
+      in .not_owner?
+        if redirect
+          return Errors.error_template(400, "Invalid user")
+        else
+          return Errors.error_json(400, "Invalid user")
+        end
+      end
     when "move_video_before"
       # TODO: Playlist stub
     when nil
