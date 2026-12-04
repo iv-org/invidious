@@ -1,6 +1,6 @@
-# https://github.com/openssl/openssl/releases/tag/openssl-3.6.5
-ARG OPENSSL_VERSION='3.6.5'
-ARG OPENSSL_SHA256='a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98'
+# https://github.com/openssl/openssl/releases/tag/openssl-4.1.1
+ARG OPENSSL_VERSION='4.1.1'
+ARG OPENSSL_SHA256='cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62'
 
 FROM 84codes/crystal:1.22.3-alpine AS dependabot-crystal
 
