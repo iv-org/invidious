@@ -5,6 +5,7 @@ require "../../src/invidious/config.cr"
 require "../../src/invidious/user/preferences.cr"
 require "../../src/invidious/user/user.cr"
 require "../../src/invidious/restricted_mode.cr"
+require "../../src/invidious/comments/youtube.cr"
 
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
@@ -116,6 +117,54 @@ private def community_post(requested : String, authors : Array(String)) : String
       end
     end
   end
+end
+
+# Continuation tokens are built the way Invidious builds them
+# (Protodec, URL safe base64, percent encoded padding).
+private def encode_token(object, percent = true) : String
+  token = Protodec::Any.cast_json(object)
+    .try { |i| Protodec::Any.from_json(i) }
+    .try { |i| Base64.urlsafe_encode(i) }
+  return percent ? URI.encode_www_form(token) : token
+end
+
+# `params` of the first page of the videos tab (see
+# Channel::Tabs.make_initial_videos_ctoken)
+private def videos_tab_params(cursor_channel : String? = nil) : String
+  tab = {"2:embedded" => {"1:string" => "00000000-0000-0000-0000-000000000000"}, "4:varint" => 4_i64}
+  if cursor_channel
+    return encode_token({"110:embedded" => {"3:embedded" => {"15:embedded" => tab, "16:string" => cursor_channel}}})
+  end
+  return encode_token({"110:embedded" => {"3:embedded" => {"15:embedded" => tab}}})
+end
+
+# Continuation of a channel tab (videos, shorts, streams): a browse request
+# of the channel (see Channel::Tabs.channel_ctoken_wrap)
+private def channel_tab_token(ucid : String, params : String = videos_tab_params, percent = true) : String
+  return encode_token({"80226972:embedded" => {"2:string" => ucid, "3:string" => params}}, percent)
+end
+
+# Routes that send the client token to YouTube as a channel browse request
+private CHANNEL_TAB_PATHS = {
+  "/channel/#{APPROVED_UCID}", "/channel/#{APPROVED_UCID}/home",
+  "/channel/#{APPROVED_UCID}/videos", "/channel/#{APPROVED_UCID}/shorts",
+  "/channel/#{APPROVED_UCID}/streams", "/api/v1/channels/#{APPROVED_UCID}/videos",
+  "/api/v1/channels/#{APPROVED_UCID}/shorts", "/api/v1/channels/#{APPROVED_UCID}/streams",
+}
+
+# Query string carrying a continuation token
+private def ctoken(token : String) : String
+  return "continuation=#{URI.encode_www_form(token)}"
+end
+
+# Video comments continuation in which only the inner video ID differs
+# (see Comments.produce_continuation)
+private def mixed_comments_token(outer : String, inner : String) : String
+  return encode_token({
+    "2:embedded" => {"2:string" => outer},
+    "3:varint"   => 6_i64,
+    "6:embedded" => {"1:string" => "", "4:embedded" => {"4:string" => inner, "6:varint" => 0_i64}, "5:varint" => 20_i64},
+  })
 end
 
 Spectator.describe Invidious::RestrictedMode do
@@ -525,6 +574,138 @@ Spectator.describe Invidious::RestrictedMode do
       expect(RM.post_attributed?(%({"comments": [{"authorId": 1}]}), APPROVED_UCID)).to eq(false)
       expect(RM.post_attributed?("not json", APPROVED_UCID)).to eq(false)
       expect(RM.post_attributed?(community_post("", [""]), "")).to eq(false)
+    end
+  end
+
+  context "continuation tokens" do
+    it "accepts channel tab continuations of the approved channel of the path" do
+      CHANNEL_TAB_PATHS.each do |path|
+        expect(allowed?(request(path, ctoken(channel_tab_token(APPROVED_UCID))))).to eq(true), path
+        expect(allowed?(request(path, ctoken(channel_tab_token(APPROVED_UCID, percent: false))))).to eq(true), path
+        expect(allowed?(request(path, ctoken(Invidious::Channels::Community.produce_channel_community_continuation(APPROVED_UCID, "cursor"))))).to eq(true), path
+        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "3:string" => videos_tab_params, "35:string" => "browse-feed#{APPROVED_UCID}videos102"}}))))).to eq(true), path
+      end
+    end
+
+    it "refuses channel tab continuations of another channel" do
+      CHANNEL_TAB_PATHS.each do |path|
+        expect(allowed?(request(path, ctoken(channel_tab_token(UNAPPROVED_UCID))))).to eq(false), path
+        expect(allowed?(request(path, ctoken(channel_tab_token(UNAPPROVED_UCID, percent: false))))).to eq(false), path
+        # Another channel hidden in the token
+        expect(allowed?(request(path, ctoken(channel_tab_token(APPROVED_UCID, videos_tab_params(UNAPPROVED_UCID)))))).to eq(false), path
+        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "3:string" => videos_tab_params, "35:string" => "browse-feed#{UNAPPROVED_UCID}videos102"}}))))).to eq(false), path
+        # Browse ID given twice
+        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:0:string" => APPROVED_UCID, "2:1:string" => UNAPPROVED_UCID, "3:string" => videos_tab_params}}))))).to eq(false), path
+        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:0:string" => UNAPPROVED_UCID, "2:1:string" => APPROVED_UCID, "3:string" => videos_tab_params}}))))).to eq(false), path
+      end
+    end
+
+    it "refuses channel tab continuations that can't be bound to the channel" do
+      approved = channel_tab_token(APPROVED_UCID, percent: false)
+      garbage = {
+        "", "garbage", "!!!!", "%", "%%3D", "4qmFsgK", approved[0, approved.size // 2],
+        Base64.urlsafe_encode("not a protobuf message"), URI.encode_www_form(URI.encode_www_form(approved)),
+        # Another browse request, or unknown fields next to the browse ID
+        encode_token({"80226972:embedded" => {"2:string" => "FEwhat_to_watch"}}),
+        encode_token({"80226972:embedded" => {"3:string" => videos_tab_params}}),
+        encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "4:string" => UNAPPROVED_UCID}}),
+        encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID}, "2:string" => UNAPPROVED_UCID}),
+        encode_token({"80226972:0:embedded" => {"2:string" => APPROVED_UCID}, "80226972:1:embedded" => {"2:string" => UNAPPROVED_UCID}}),
+        encode_token({"80226972:string" => APPROVED_UCID}),
+        # Video comments token
+        Invidious::Comments.produce_continuation(APPROVED_VIDEO),
+      }
+
+      CHANNEL_TAB_PATHS.each do |path|
+        garbage.each do |token|
+          expect(allowed?(request(path, ctoken(token)))).to eq(false), "#{path} #{token}"
+        end
+
+        # Repeated parameter
+        expect(allowed?(request(path, "#{ctoken(channel_tab_token(APPROVED_UCID))}&#{ctoken(channel_tab_token(UNAPPROVED_UCID))}"))).to eq(false), path
+      end
+    end
+
+    it "only accepts community cursors without another channel" do
+      cursor = encode_token({"53:embedded" => {"3:embedded" => {"2:string" => "Ugkx-cursor"}, "4:varint" => 2_i64}}, percent: false)
+      foreign = encode_token({"53:embedded" => {"3:embedded" => {"2:string" => UNAPPROVED_UCID}}}, percent: false)
+
+      {"/channel/#{APPROVED_UCID}/community", "/channel/#{APPROVED_UCID}/posts",
+       "/api/v1/channels/#{APPROVED_UCID}/community", "/api/v1/channels/#{APPROVED_UCID}/posts"}.each do |path|
+        expect(allowed?(request(path, ctoken(cursor)))).to eq(true), path
+        expect(allowed?(request(path, ctoken(foreign)))).to eq(false), path
+        expect(allowed?(request(path, ctoken("garbage!")))).to eq(false), path
+        expect(allowed?(request(path, ctoken("")))).to eq(false), path
+        expect(allowed?(request(path, ctoken(channel_tab_token(UNAPPROVED_UCID))))).to eq(false), path
+      end
+    end
+
+    it "accepts video comment continuations of the video of the path" do
+      path = "/api/v1/comments/#{APPROVED_VIDEO}"
+      expect(allowed?(request(path, ctoken(Invidious::Comments.produce_continuation(APPROVED_VIDEO))))).to eq(true)
+      expect(allowed?(request(path, ctoken(URI.decode_www_form(Invidious::Comments.produce_continuation(APPROVED_VIDEO, sort_by: "new")))))).to eq(true)
+      # Cursor wrapped by Comments.fetch_youtube with the video of the path
+      expect(allowed?(request(path, ctoken("ADSJ_i1Ct4AAAAAAAAAAAAAAAAAAAAAAAA")))).to eq(true)
+
+      # Shape of the tokens returned by YouTube
+      # ("Eg0SC2RRdzR3OVdnWGNRGAYyJSIRIgtkUXc0dzlXZ1hjUTAAeAJCEGNvbW1lbnRzLXNlY3Rpb24%3D")
+      youtube_token = encode_token({
+        "2:embedded" => {"2:string" => APPROVED_VIDEO},
+        "3:varint"   => 6_i64,
+        "6:embedded" => {"4:embedded" => {"4:string" => APPROVED_VIDEO, "6:varint" => 0_i64}, "15:varint" => 2_i64, "8:string" => "comments-section"},
+      })
+      expect(allowed?(request(path, ctoken(youtube_token)))).to eq(true)
+      expect(allowed?(request(path, ctoken(URI.decode_www_form(youtube_token))))).to eq(true)
+      expect(allowed?(request(path, ctoken("Eg0SC2RRdzR3OVdnWGNRGAYyJSIRIgtkUXc0dzlXZ1hjUTAAeAJCEGNvbW1lbnRzLXNlY3Rpb24%3D")))).to eq(false)
+    end
+
+    it "refuses video comment continuations of another video" do
+      path = "/api/v1/comments/#{APPROVED_VIDEO}"
+      expect(allowed?(request(path, ctoken(Invidious::Comments.produce_continuation(OTHER_VIDEO))))).to eq(false)
+      expect(allowed?(request(path, ctoken(Invidious::Comments.produce_continuation(UNKNOWN_VIDEO))))).to eq(false)
+      expect(allowed?(request(path, ctoken(mixed_comments_token(APPROVED_VIDEO, OTHER_VIDEO))))).to eq(false)
+      expect(allowed?(request(path, ctoken(mixed_comments_token(OTHER_VIDEO, APPROVED_VIDEO))))).to eq(false)
+      expect(allowed?(request(path, ctoken(encode_token({"2:0:embedded" => {"2:string" => APPROVED_VIDEO}, "2:1:embedded" => {"2:string" => OTHER_VIDEO}}))))).to eq(false)
+      expect(allowed?(request(path, ctoken(encode_token({"2:embedded" => {"2:0:string" => APPROVED_VIDEO, "2:1:string" => OTHER_VIDEO}}))))).to eq(false)
+    end
+
+    it "refuses video comment continuations that can't be bound to the video" do
+      path = "/api/v1/comments/#{APPROVED_VIDEO}"
+      {"", "garbage", "Eg0SC", "%", Base64.urlsafe_encode("not a protobuf message"),
+       channel_tab_token(APPROVED_UCID),
+       encode_token({"2:embedded" => {"2:string" => APPROVED_VIDEO}, "7:string" => "x"}),
+       encode_token({"3:varint" => 6_i64}), "ADSJ!!"}.each do |token|
+        expect(allowed?(request(path, ctoken(token)))).to eq(false), token
+      end
+    end
+
+    it "refuses the continuations of community post comments" do
+      expect(allowed?(request("/api/v1/post/Ugkx123/comments", "ucid=#{APPROVED_UCID}"))).to eq(true)
+      expect(allowed?(request("/api/v1/post/Ugkx123/comments", "ucid=#{APPROVED_UCID}&#{ctoken(channel_tab_token(APPROVED_UCID))}"))).to eq(false)
+    end
+
+    it "ignores the parameter on routes that don't read it" do
+      token = ctoken(channel_tab_token(UNAPPROVED_UCID))
+      {"/api/v1/channels/#{APPROVED_UCID}", "/api/v1/channels/#{APPROVED_UCID}/latest",
+       "/channel/#{APPROVED_UCID}/about", "/feed/channel/#{APPROVED_UCID}",
+       # Redirects to the community route, which checks it
+       "/api/v1/channels/#{APPROVED_UCID}/comments", "/api/v1/channels/comments/#{APPROVED_UCID}",
+       "/watch?v=#{APPROVED_VIDEO}"}.each do |path|
+        path, _, query = path.partition('?')
+        query = query.empty? ? token : "#{query}&#{token}"
+        expect(allowed?(request(path, query))).to eq(true), path
+      end
+      expect(allowed?(request("/api/v1/channels/#{APPROVED_UCID}/search", "q=a&#{token}"))).to eq(true)
+      expect(allowed?(request("/post/Ugkx123", "ucid=#{APPROVED_UCID}&#{token}"))).to eq(true)
+    end
+
+    it "refuses the parameter on channel routes without a decision" do
+      req = RM::RequestView.new(method: "GET", route: "/api/v1/channels/:ucid/newtab", path: "/api/v1/channels/#{APPROVED_UCID}/newtab",
+        params: {"ucid" => APPROVED_UCID}, query: URI::Params.parse(ctoken(channel_tab_token(APPROVED_UCID))))
+      expect(allowed?(req)).to eq(false)
+      req = RM::RequestView.new(method: "GET", route: "/api/v1/channels/:ucid/newtab", path: "/api/v1/channels/#{APPROVED_UCID}/newtab",
+        params: {"ucid" => APPROVED_UCID})
+      expect(allowed?(req)).to eq(true)
     end
   end
 end

@@ -384,6 +384,13 @@ https_only: false
 ##  - community posts are only shown when YouTube attributes them to the
 ##    approved channel given in the link (`ucid`); only the first page of
 ##    their comments is shown,
+##  - "load more" continuation tokens (`continuation` parameter) are only
+##    accepted when they are bound to the approved channel or video of the
+##    link: channel videos/shorts/streams tokens must be a browse request of
+##    that channel, posts tab cursors and video comments tokens must not
+##    name another channel or video. Tokens that can't be decoded are
+##    refused (403), as are the tokens of community post comments (no
+##    "load more" there) and of any other channel route,
 ##  - /search only searches the approved channels (locally, up to page
 ##    500); recommendations,
 ##    subscription feeds, notifications and playlists created on this
@@ -415,7 +422,11 @@ https_only: false
 ##    videos Invidious signed a `check` parameter for on the pages it
 ##    allowed. Invidious can't verify this setting,
 ##  - companion must not be reachable by users other than through
-##    Invidious (or with request verification enabled).
+##    Invidious (or with request verification enabled),
+##  - continuation tokens are bound to a channel or video by the IDs they
+##    contain (the token formats are YouTube's, not documented); a
+##    "load more" token whose format changes is refused, so restricted
+##    users may lose "load more" on those pages.
 ##
 ## Accepted values:
 ##   enabled: true, false (default: false)

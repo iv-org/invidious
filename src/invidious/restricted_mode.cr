@@ -273,7 +273,260 @@ module Invidious::RestrictedMode
       return nil
     end
 
+    check_continuation(targets, key, req)
     return targets
+  end
+
+  # -------------------
+  #  Continuation tokens
+  # -------------------
+
+  # Routes that send the `continuation` parameter to YouTube as a browse
+  # request (`Channel::Tabs`, `Channels::Playlists.fetch_channel_playlists`):
+  # the token must be a browse request of the channel of the path.
+  CHANNEL_BROWSE_CONTINUATION_ROUTES = Set{
+    "GET /channel/:ucid", "GET /channel/:ucid/home", "GET /channel/:ucid/videos",
+    "GET /channel/:ucid/shorts", "GET /channel/:ucid/streams",
+    "GET /api/v1/channels/:ucid/videos", "GET /api/v1/channels/:ucid/shorts",
+    "GET /api/v1/channels/:ucid/streams",
+  }
+
+  # Routes that send the `continuation` parameter as the `params` of a
+  # browse request of the channel of the path
+  # (`Channels::Community.fetch_channel_community`)
+  CHANNEL_CURSOR_CONTINUATION_ROUTES = Set{
+    "GET /channel/:ucid/community", "GET /channel/:ucid/posts",
+    "GET /api/v1/channels/:ucid/community", "GET /api/v1/channels/:ucid/posts",
+  }
+
+  # Routes that send the `continuation` parameter to YouTube's `next`
+  # endpoint (`Comments.fetch_youtube`): the token must be bound to the
+  # video of the path.
+  VIDEO_COMMENTS_CONTINUATION_ROUTES = Set{"GET /api/v1/comments/:id"}
+
+  # Routes with a channel target whose handler doesn't read the
+  # `continuation` parameter, or only redirects (with it) to a route that
+  # checks it.
+  CONTINUATION_UNUSED_ROUTES = Set{
+    "GET /api/v1/channels/:ucid", "GET /api/v1/channels/:ucid/latest",
+    "GET /api/v1/channels/:ucid/search", "GET /channel/:ucid/about",
+    "GET /api/v1/channels/comments/:ucid", "GET /api/v1/channels/:ucid/comments",
+    "GET /feed/channel/:ucid", "GET /post/:id", "GET /api/v1/post/:id",
+    "POST /subscription_ajax", "POST /api/v1/auth/subscriptions/:ucid",
+  }
+
+  # Longest continuation token checked (YouTube's are a few hundred bytes)
+  MAX_CONTINUATION_SIZE = 8192
+
+  # The `continuation` parameter is an opaque YouTube token that is sent as
+  # is to YouTube: it could lead to the content of any channel or video.
+  # For a restricted requester it is only accepted when it is bound to the
+  # approved channel or video of the path, see the `*_continuation_bound?`
+  # methods. Any other route with a channel target that isn't known to
+  # ignore it refuses it (fail closed).
+  private def check_continuation(targets : Array(Target), key : String, req : RequestView)
+    return if !req.query.has_key?("continuation")
+
+    values = req.query.fetch_all("continuation")
+    token = values.size == 1 ? values[0] : nil
+
+    bound =
+      if CHANNEL_BROWSE_CONTINUATION_ROUTES.includes?(key)
+        token && channel_continuation_bound?(token, req.params["ucid"]? || "")
+      elsif CHANNEL_CURSOR_CONTINUATION_ROUTES.includes?(key)
+        token && community_cursor_bound?(token, req.params["ucid"]? || "")
+      elsif VIDEO_COMMENTS_CONTINUATION_ROUTES.includes?(key)
+        token && comments_continuation_bound?(token, req.params["id"]? || "")
+      elsif key == "GET /api/v1/post/:id/comments"
+        # Opaque browse token, see Routes::API::V1::Channels.post_comments
+        false
+      elsif CONTINUATION_UNUSED_ROUTES.includes?(key)
+        true
+      else
+        !targets.any?(&.kind.channel?)
+      end
+
+    targets << Target.new(Kind::Deny) if !bound
+  end
+
+  # Field of the continuation of a browse request (`BrowseEndpoint`): the
+  # browse ID (2), params (3) and a client side identifier (35).
+  BROWSE_CONTINUATION_FIELD  = 80226972_i64
+  BROWSE_CONTINUATION_FIELDS = {2_i64, 3_i64, 35_i64}
+
+  CHANNEL_ID_REGEX = /UC[A-Za-z0-9_-]{22}/
+
+  # A channel ID that isn't part of a longer word (e.g. of base64 text)
+  STANDALONE_CHANNEL_ID_REGEX = /(?<![A-Za-z0-9_-])UC[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/
+
+  VIDEO_ID_REGEX = /\A[A-Za-z0-9_-]{11}\z/
+
+  # Whether *token* is the continuation of a browse request of the channel
+  # *ucid*: a single browse request, whose browse ID (given once) is *ucid*,
+  # without unknown fields, and that doesn't mention any other channel.
+  def channel_continuation_bound?(token : String, ucid : String) : Bool
+    return false if !CHANNEL_ID_REGEX.matches?(ucid)
+    return false if (bytes = decode_token(token)).nil?
+    return false if (top = parse_protobuf(bytes)).nil?
+    return false if top.size != 1 || top[0].number != BROWSE_CONTINUATION_FIELD || !top[0].wire_type.length_delimited?
+    return false if (browse = parse_protobuf(top[0].data)).nil?
+    return false if !browse.all? { |field| field.wire_type.length_delimited? && BROWSE_CONTINUATION_FIELDS.includes?(field.number) }
+
+    browse_ids = browse.select { |field| field.number == 2 }
+    return false if browse_ids.size != 1 || String.new(browse_ids[0].data) != ucid
+    return false if browse.count { |field| field.number == 3 } > 1
+
+    # Client side identifier ("browse-feed<channel ID><tab>"): same channel
+    browse.each do |field|
+      next if field.number != 35
+      text = String.new(field.data).scrub
+      return false if !text.includes?(ucid) || text.scan(CHANNEL_ID_REGEX).any? { |match| match[0] != ucid }
+    end
+
+    return only_channel?(bytes, ucid)
+  end
+
+  # Whether *cursor* (the `params` of a browse request of the channel *ucid*,
+  # see `Channels::Community.produce_channel_community_continuation`) is a
+  # protobuf message that doesn't mention any other channel.
+  def community_cursor_bound?(cursor : String, ucid : String) : Bool
+    return false if !CHANNEL_ID_REGEX.matches?(ucid)
+    return false if (bytes = decode_token(cursor)).nil?
+    return false if parse_protobuf(bytes).nil?
+    return only_channel?(bytes, ucid)
+  end
+
+  # Whether *token* is a continuation of the comments of the video *id*
+  # (see `Comments.produce_continuation`): the video (given once) is *id*,
+  # there is no unknown field, and no other video is mentioned.
+  def comments_continuation_bound?(token : String, id : String) : Bool
+    return false if !validate_video_id(id)
+
+    # Wrapped with the video of the path by `Comments.fetch_youtube`
+    return !decode_token(token).nil? if token.starts_with?("ADSJ")
+
+    return false if (bytes = decode_token(token)).nil?
+    return false if (top = parse_protobuf(bytes)).nil?
+    return false if !top.all? { |field| {2_i64, 3_i64, 6_i64}.includes?(field.number) }
+
+    videos = top.select { |field| field.number == 2 }
+    return false if videos.size != 1 || !videos[0].wire_type.length_delimited?
+    return false if (video = parse_protobuf(videos[0].data)).nil?
+
+    ids = video.select { |field| field.number == 2 }
+    return false if ids.size != 1 || !ids[0].wire_type.length_delimited? || String.new(ids[0].data) != id
+
+    texts = [] of String
+    collect_texts(bytes, texts)
+    return texts.none? { |text| VIDEO_ID_REGEX.matches?(text) && text != id }
+  end
+
+  # No other channel ID is mentioned in the token (in its fields, nested
+  # messages, or base64 encoded nested messages)
+  private def only_channel?(bytes : Bytes, ucid : String) : Bool
+    texts = [] of String
+    collect_texts(bytes, texts)
+    return texts.all? do |text|
+      text.scan(STANDALONE_CHANNEL_ID_REGEX).all? { |match| match[0] == ucid }
+    end
+  end
+
+  private MAX_TOKEN_DEPTH = 6
+
+  # Collects the text of *bytes* and of every length delimited field of the
+  # messages it contains, recursively, including base64 encoded messages.
+  private def collect_texts(bytes : Bytes, texts : Array(String), depth = 0)
+    text = String.new(bytes)
+    texts << text.scrub
+    return if depth >= MAX_TOKEN_DEPTH
+
+    parse_protobuf(bytes).try &.each do |field|
+      collect_texts(field.data, texts, depth + 1) if field.wire_type.length_delimited?
+    end
+
+    if text.valid_encoding? && (decoded = decode_token(text))
+      collect_texts(decoded, texts, depth + 1)
+    end
+  end
+
+  TOKEN_REGEX = /\A(?:[A-Za-z0-9_-]+|[A-Za-z0-9+\/]+)={0,2}\z/
+
+  # Decodes a token: base64 (URL safe or standard alphabet, optionally
+  # percent encoded once). Returns nil when it is not exactly that.
+  def decode_token(token : String) : Bytes?
+    return nil if token.empty? || token.bytesize > MAX_CONTINUATION_SIZE
+    text = token.includes?('%') ? URI.decode(token) : token
+    return nil if !TOKEN_REGEX.matches?(text)
+
+    data = text.rstrip('=')
+    return nil if data.size % 4 == 1
+    return nil if data.size != text.size && text.size % 4 != 0
+
+    bytes = Base64.decode(text)
+    return bytes.empty? ? nil : bytes
+  rescue
+    return nil
+  end
+
+  enum WireType
+    Varint          = 0
+    Fixed64         = 1
+    LengthDelimited = 2
+    Fixed32         = 5
+  end
+
+  record ProtobufField, number : Int64, wire_type : WireType, data : Bytes
+
+  # Strictly parses a protobuf message. Returns nil when *bytes* isn't a
+  # well formed, non empty message (truncated, groups, invalid field
+  # numbers or wire types, ...).
+  def parse_protobuf(bytes : Bytes) : Array(ProtobufField)?
+    fields = [] of ProtobufField
+    pos = 0
+
+    while pos < bytes.size
+      return nil if (key = read_varint(bytes, pos)).nil?
+      tag, pos = key
+      number = (tag >> 3).to_i64
+      return nil if number < 1 || number > 536_870_911
+
+      case tag & 7
+      when 0
+        return nil if (value = read_varint(bytes, pos)).nil?
+        fields << ProtobufField.new(number, WireType::Varint, bytes[pos, value[1] - pos])
+        pos = value[1]
+      when 1, 5
+        size = (tag & 7) == 1 ? 8 : 4
+        return nil if pos + size > bytes.size
+        fields << ProtobufField.new(number, WireType.new((tag & 7).to_i), bytes[pos, size])
+        pos += size
+      when 2
+        return nil if (length = read_varint(bytes, pos)).nil?
+        size, pos = length
+        return nil if size > (bytes.size - pos).to_u64
+        fields << ProtobufField.new(number, WireType::LengthDelimited, bytes[pos, size.to_i])
+        pos += size.to_i
+      else
+        return nil
+      end
+    end
+
+    return fields.empty? ? nil : fields
+  end
+
+  private def read_varint(bytes : Bytes, pos : Int32) : {UInt64, Int32}?
+    value = 0_u64
+    shift = 0
+
+    while pos < bytes.size && shift < 64
+      byte = bytes[pos]
+      pos += 1
+      value |= (byte & 0x7f).to_u64 << shift
+      return {value, pos} if byte & 0x80 == 0
+      shift += 7
+    end
+
+    return nil
   end
 
   private def add_playlist(targets : Array(Target), plid : String?)
