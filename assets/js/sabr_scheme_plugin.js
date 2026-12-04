@@ -22,9 +22,10 @@
 
   // Parse a sabr: URI's query parameters manually. URLSearchParams/URL.searchParams
   // is unreliable for custom (non-hierarchical) schemes on some engines
-  // (Pale Moon/UXP returns an empty query even though URL.pathname parses fine),
-  // which made every segment request see a null formatId and crash. Parsing the
-  // raw query string is engine-neutral and matches URLSearchParams decoding.
+  // (on Pale Moon/UXP, URL.searchParams is empty even though URL.pathname and
+  // URL.search parse fine), which made every segment request see a null formatId
+  // and crash. The manifest parser builds these URIs with encodeURIComponent, so
+  // decodeURIComponent reverses it.
   function parseUriQuery(uri) {
     var params = {};
     var qIndex = uri.indexOf('?');

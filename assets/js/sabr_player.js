@@ -1544,9 +1544,7 @@ var SABRPlayer = (function () {
       })();
 
       await Promise.all([shakaPromise, netPromise]);
-
       var poToken = playbackWebPoToken || coldStartToken || '';
-
       if (!requestFiltersInstalled) {
         setupRequestFilters();
         requestFiltersInstalled = true;
