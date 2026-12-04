@@ -13,6 +13,11 @@ function add_playlist_video(target) {
     helpers.xhr('POST', url, {payload: payload}, {
         on200: function (response) {
             option.textContent = '✓' + option.textContent;
+        },
+        onNon200: function (xhr) {
+            // 409: the video is already in the playlist
+            if (xhr.status === 409 && option.textContent.charAt(0) !== '✓')
+                option.textContent = '✓' + option.textContent;
         }
     });
 }
@@ -27,6 +32,8 @@ function add_playlist_item(target) {
 
     helpers.xhr('POST', url, {payload: payload}, {
         onNon200: function (xhr) {
+            // 409: the video is already in the playlist, keep it hidden
+            if (xhr.status === 409) return;
             tile.style.display = '';
         }
     });
