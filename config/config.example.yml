@@ -355,9 +355,11 @@ https_only: false
 ## browse, search and watch the approved channels:
 ##
 ##  - the channel IDs listed in `allowed_channels`, and
-##  - unless `admin_subscriptions` is false, the channels the `admins`
-##    accounts are subscribed to (log in with an administrator account and
-##    use the usual subscribe button, subscription manager or import).
+##  - only if `admin_subscriptions` is set to true, the channels the
+##    `admins` accounts are subscribed to (log in with an administrator
+##    account and use the usual subscribe button, subscription manager or
+##    import). Disabled by default: any subscription of an administrator,
+##    including accidental ones, would then be approved.
 ##
 ## Administrators are not restricted. Other accounts (e.g. a child's
 ## account) can not change the approved set.
@@ -367,8 +369,8 @@ https_only: false
 ##  - every route has an explicit policy; requests to a route without one
 ##    are refused (403),
 ##  - videos (watch, embed, API, captions, comments, DASH manifest,
-##    /latest_version, downloads, companion endpoints reached through the
-##    built-in /companion proxy) and channels (pages, API, RSS, posts) that
+##    thumbnails, storyboards, /latest_version, downloads, companion
+##    endpoints reached through the built-in /companion proxy) and channels (pages, API, RSS, posts) that
 ##    are not approved are refused (403); a video whose channel can't be
 ##    determined is refused,
 ##  - popular, trending, YouTube search, search suggestions, hashtags,
@@ -387,9 +389,16 @@ https_only: false
 ## filter):
 ##
 ##  - it does not block access to YouTube or to other instances,
+##  - companion requests through the built-in proxy are only forwarded when
+##    their path is canonical (no percent encoding, dot or empty segments)
+##    and the video ID parameter is unambiguous (single, unencoded name;
+##    downloads must be URL-encoded forms),
 ##  - media proxies that are not tied to a video ID are passed through:
-##    thumbnails and images (/vi/, /ggpht/, /sb/, ...), and already signed
-##    stream URLs (/videoplayback, /companion/videoplayback, HLS manifests),
+##    avatars and other images (/ggpht/, /s_p/, /pl_c/, ...), and already
+##    signed stream URLs (/videoplayback, /companion/videoplayback, HLS
+##    manifests),
+##  - the first view of the thumbnail of a video that isn't stored locally
+##    fetches the video metadata to find its channel (then cached),
 ##  - when browsers reach Invidious companion directly (`public_url` set,
 ##    i.e. not the built-in proxy), Invidious never sees those requests.
 ##    Invidious refuses to start in that case unless
@@ -404,7 +413,7 @@ https_only: false
 ## Accepted values:
 ##   enabled: true, false (default: false)
 ##   allowed_channels: list of channel IDs (UC + 22 characters)
-##   admin_subscriptions: true, false (default: true)
+##   admin_subscriptions: true, false (default: false)
 ##   companion_verify_requests: true, false (default: false)
 ##
 ## Invalid channel IDs prevent Invidious from starting.
@@ -420,7 +429,7 @@ https_only: false
 #restricted_mode:
 #  enabled: false
 #  allowed_channels: []
-#  admin_subscriptions: true
+#  admin_subscriptions: false
 #  companion_verify_requests: false
 
 ##

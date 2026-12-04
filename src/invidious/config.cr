@@ -135,7 +135,8 @@ struct RestrictedModeConfig
   property allowed_channels : Array(String) = [] of String
 
   # Also approve the channels the `admins` accounts are subscribed to.
-  property admin_subscriptions : Bool = true
+  # Explicit opt-in: subscriptions are easy to change by accident.
+  property admin_subscriptions : Bool = false
 
   # Operator confirmation that every Invidious companion reachable directly
   # by browsers (i.e. not through the /companion built-in proxy) runs with

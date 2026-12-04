@@ -8,9 +8,9 @@
 # (anonymous visitors, API clients and ordinary accounts such as a child's
 # account) can only browse, search and watch channels that have been
 # approved by an administrator. The approved set is the configured
-# `restricted_mode.allowed_channels`, plus (unless
-# `restricted_mode.admin_subscriptions` is false) the subscriptions of the
-# accounts listed in `admins`. It is always computed server side: nothing a
+# `restricted_mode.allowed_channels`, plus (only when
+# `restricted_mode.admin_subscriptions` is explicitly set to true) the
+# subscriptions of the accounts listed in `admins`. It is always computed server side: nothing a
 # non-administrator sends can widen it.
 #
 # Every route has an explicit policy (see `.classify`), keyed on the route
@@ -19,8 +19,9 @@
 #
 # Restricted mode is an application level control. It does not filter the
 # network: it can't prevent access to YouTube or to other instances, and
-# media proxies that only accept already signed URLs (/videoplayback, HLS
-# manifests, thumbnails, ...) are not tied to a video ID and pass through.
+# media proxies that are not tied to a video ID (already signed
+# /videoplayback URLs, HLS manifests, avatars and other images) pass
+# through. Video thumbnails and storyboards are checked.
 module Invidious::RestrictedMode
   extend self
 
@@ -55,7 +56,10 @@ module Invidious::RestrictedMode
     params : Hash(String, String) = {} of String => String,
     query : URI::Params = URI::Params.new,
     body : URI::Params = URI::Params.new,
-    json_video_id : String? = nil
+    json_video_id : String? = nil,
+    raw_query : String = "",
+    raw_body : String = "",
+    content_type : String? = nil
 
   # Approved channels, as seen by the current requester
   class Approval
@@ -133,8 +137,9 @@ module Invidious::RestrictedMode
     "OPTIONS /api/manifest/dash/id/videoplayback", "OPTIONS /api/manifest/dash/id/videoplayback/*",
     "GET /api/manifest/hls_playlist/*", "GET /api/manifest/hls_variant/*",
     "GET /ggpht/:id", "GET /ggpht/ytc/:id",
-    "GET /sb/:authority/:id/:storyboard/:index", "OPTIONS /sb/:authority/:id/:storyboard/:index",
-    "GET /s_p/:id/:name", "GET /yts/img/:name", "GET /vi/:id/:name",
+    # CORS preflight only, no content
+    "OPTIONS /sb/:authority/:id/:storyboard/:index",
+    "GET /s_p/:id/:name", "GET /yts/img/:name",
     "GET /pl_c/:id/:name", "GET /tvfilm_banner/:id/:name",
     # API: the requester's own data, or filtered by the route handlers
     "GET /api/v1/stats",
@@ -204,14 +209,14 @@ module Invidious::RestrictedMode
       targets << Target.new(Kind::Video, query["id"]? || "")
     when "POST /download"
       targets << Target.new(Kind::Video, req.body["id"]? || "")
-    when "GET /api/manifest/dash/id/:id"
+    when "GET /api/manifest/dash/id/:id", "GET /vi/:id/:name", "GET /sb/:authority/:id/:storyboard/:index"
       targets << Target.new(Kind::Video, params["id"]? || "")
     when "GET /api/v1/videos/:id", "GET /api/v1/storyboards/:id", "GET /api/v1/captions/:id",
          "GET /api/v1/annotations/:id", "GET /api/v1/comments/:id", "GET /api/v1/clips/:id",
          "GET /api/v1/transcripts/:id"
       targets << Target.new(Kind::Video, params["id"]? || "")
     when "GET /companion/*", "POST /companion/*", "OPTIONS /companion/*"
-      classify_companion(targets, method, req.path, query, req.body)
+      classify_companion(targets, method, req)
     when "GET /channel/:ucid", "GET /channel/:ucid/home", "GET /channel/:ucid/videos",
          "GET /channel/:ucid/shorts", "GET /channel/:ucid/streams", "GET /channel/:ucid/community",
          "GET /channel/:ucid/posts", "GET /channel/:ucid/about",
@@ -264,32 +269,81 @@ module Invidious::RestrictedMode
     end
   end
 
+  # Path segments of the companion endpoints. Anything else (percent
+  # encoding, dot segments, empty segments, ...) could be normalized
+  # differently by companion than by this check, and is refused.
+  COMPANION_SEGMENT_REGEX = /\A[A-Za-z0-9_-]+\z/
+
+  # Parameter names accepted on checked companion endpoints. Encoded names
+  # (`%69d`) are refused: companion may look the raw name up.
+  COMPANION_PARAM_NAME_REGEX = /\A[A-Za-z0-9_.-]*\z/
+
   # Invidious companion endpoints (built-in proxy). The ones that mint
   # stream URLs or serve captions for a video ID are checked, its
   # /videoplayback and CORS preflights are passed through, and any other
   # endpoint is refused.
-  private def classify_companion(targets : Array(Target), method : String, path : String, query : URI::Params, body : URI::Params)
+  #
+  # The request is forwarded as-is (raw path, query and body), so it is
+  # checked on its raw form and only accepted when it has a single,
+  # unambiguous reading.
+  private def classify_companion(targets : Array(Target), method : String, req : RequestView)
     return if method == "OPTIONS"
 
-    segments = path.split('/', remove_empty: true)[1..]? || [] of String
-    sub_path = segments.join('/')
+    segments = req.path.split('/')[2..]? || [] of String
+    if segments.empty? || !segments.all? { |segment| COMPANION_SEGMENT_REGEX.matches?(segment) }
+      targets << Target.new(Kind::Deny)
+      return
+    end
 
-    case {method, sub_path}
+    case {method, segments.join('/')}
     when {"GET", "latest_version"}
-      targets << Target.new(Kind::Video, query["id"]? || "")
+      targets << video_target(single_param(req.raw_query, "id"))
     when {"POST", "download"}
-      targets << Target.new(Kind::Video, body["id"]? || "")
+      if urlencoded?(req.content_type)
+        targets << video_target(single_param(req.raw_body, "id"))
+      else
+        targets << Target.new(Kind::Deny)
+      end
     when {"GET", "videoplayback"}
       # Signed stream URL, see the module docs
     else
-      if method == "GET" && segments.size == 5 && sub_path.starts_with?("api/manifest/dash/id/")
+      if method == "GET" && segments.size == 5 && segments[0..3] == ["api", "manifest", "dash", "id"]
         targets << Target.new(Kind::Video, segments[4])
-      elsif method == "GET" && segments.size == 4 && sub_path.starts_with?("api/v1/captions/")
+      elsif method == "GET" && segments.size == 4 && segments[0..2] == ["api", "v1", "captions"]
         targets << Target.new(Kind::Video, segments[3])
       else
         targets << Target.new(Kind::Deny)
       end
     end
+  end
+
+  private def video_target(id : String?) : Target
+    return id ? Target.new(Kind::Video, id) : Target.new(Kind::Deny)
+  end
+
+  # Returns the value of *name* in the raw `application/x-www-form-urlencoded`
+  # string, or nil when it is missing, repeated, or when any parameter name
+  # is encoded (then the parameter could be read differently by companion).
+  def single_param(raw : String, name : String) : String?
+    values = [] of String
+
+    raw.split('&') do |part|
+      next if part.empty?
+      key, _, value = part.partition('=')
+      return nil if !COMPANION_PARAM_NAME_REGEX.matches?(key)
+      values << value if key == name
+    end
+
+    return nil if values.size != 1
+    return URI.decode_www_form(values[0])
+  rescue
+    return nil
+  end
+
+  private def urlencoded?(content_type : String?) : Bool
+    return false if content_type.nil?
+    media_type = content_type.split(';', 2)[0].strip.downcase
+    return media_type == "application/x-www-form-urlencoded"
   end
 
   # Decides whether the targets are all approved. The block resolves the
@@ -424,6 +478,9 @@ module Invidious::RestrictedMode
       query: env.params.query,
       body: form_body(env),
       json_video_id: json_video_id(env),
+      raw_query: env.request.query || "",
+      raw_body: companion_raw_body(env),
+      content_type: env.request.headers["Content-Type"]?,
     )
 
     targets = classify(req)
@@ -440,17 +497,17 @@ module Invidious::RestrictedMode
   end
 
   private def form_body(env : HTTP::Server::Context) : URI::Params
-    return URI::Params.new if env.request.method != "POST"
-
-    if env.request.path.starts_with?("/companion/")
-      # The body is forwarded as-is to Invidious companion: read it
-      # without consuming it.
-      raw = env.request.body.try &.gets_to_end || ""
-      env.request.body = IO::Memory.new(raw)
-      return URI::Params.parse(raw)
-    end
-
+    return URI::Params.new if env.request.method != "POST" || env.request.path.starts_with?("/companion/")
     return env.params.body
+  end
+
+  # Companion requests bodies are forwarded as-is to Invidious companion:
+  # read the body without consuming it.
+  private def companion_raw_body(env : HTTP::Server::Context) : String
+    return "" if env.request.method != "POST" || !env.request.path.starts_with?("/companion/")
+    raw = env.request.body.try &.gets_to_end || ""
+    env.request.body = IO::Memory.new(raw)
+    return raw
   end
 
   private def json_video_id(env : HTTP::Server::Context) : String?

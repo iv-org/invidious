@@ -46,7 +46,8 @@ private ROUTE_TREE = begin
   tree
 end
 
-private def request(path, query = "", method = "GET", body = "", json_video_id = nil)
+private def request(path, query = "", method = "GET", body = "", json_video_id = nil,
+                    content_type = (method == "POST" ? "application/x-www-form-urlencoded" : nil))
   lookup = ROUTE_TREE.find("/#{method.downcase}#{path}")
   raise "No route registered for #{method} #{path}" if !lookup.found?
 
@@ -58,6 +59,9 @@ private def request(path, query = "", method = "GET", body = "", json_video_id =
     query: URI::Params.parse(query),
     body: URI::Params.parse(body),
     json_video_id: json_video_id,
+    raw_query: query,
+    raw_body: body,
+    content_type: content_type,
   )
 end
 
@@ -129,10 +133,22 @@ Spectator.describe Invidious::RestrictedMode do
   end
 
   context "approved channels" do
-    it "combines the configured allowlist and the administrators' subscriptions" do
+    it "only uses the configured allowlist by default" do
       config = restricted_config <<-YAML
         restricted_mode:
           enabled: true
+          allowed_channels: ["#{APPROVED_UCID}"]
+        YAML
+
+      expect(RM.use_admin_subscriptions?(config)).to eq(false)
+      expect(RM.approved_channels(config, ["UCadminsubscriptionsubsc"])).to eq(Set{APPROVED_UCID})
+    end
+
+    it "combines the allowlist and the administrators' subscriptions when opted in" do
+      config = restricted_config <<-YAML
+        restricted_mode:
+          enabled: true
+          admin_subscriptions: true
           allowed_channels: ["#{APPROVED_UCID}"]
         YAML
 
@@ -201,10 +217,74 @@ Spectator.describe Invidious::RestrictedMode do
       expect(allowed?(request("/companion/latest_version", method: "OPTIONS"))).to eq(true)
     end
 
-    it "passes media proxies through (documented limitation)" do
+    it "refuses encoded or non canonical companion paths" do
+      {
+        request("/companion/latest%5Fversion", "id=#{OTHER_VIDEO}"),
+        request("/companion/%6Catest_version", "id=#{OTHER_VIDEO}"),
+        request("/companion/latest_version%3Fid=#{OTHER_VIDEO}"),
+        request("/companion/videoplayback%2F..%2Flatest_version", "id=#{OTHER_VIDEO}"),
+        request("/companion/videoplayback/../latest_version", "id=#{OTHER_VIDEO}"),
+        request("/companion/./latest_version", "id=#{APPROVED_VIDEO}"),
+        request("/companion//latest_version", "id=#{APPROVED_VIDEO}"),
+        request("/companion/latest_version/", "id=#{APPROVED_VIDEO}"),
+        request("/companion/Latest_version", "id=#{APPROVED_VIDEO}"),
+        request("/companion/VideoPlayback", "expire=1"),
+        request("/companion/videoplayback%00", "expire=1"),
+        request("/companion/api/manifest/dash/id/#{APPROVED_VIDEO}%2F..%2F#{OTHER_VIDEO}"),
+        request("/companion/api/v1/captions/#{APPROVED_VIDEO}%2F..%2F#{OTHER_VIDEO}"),
+        request("/companion/api/manifest/dash/id/%61pproved001"),
+      }.each do |req|
+        expect(allowed?(req)).to eq(false), "#{req.method} #{req.path}?#{req.raw_query}"
+      end
+    end
+
+    it "refuses ambiguous companion parameters" do
+      {
+        # The first decoded `id` differs from the first raw `id=`
+        request("/companion/latest_version", "%69d=#{APPROVED_VIDEO}&id=#{OTHER_VIDEO}"),
+        request("/companion/latest_version", "i%64=#{APPROVED_VIDEO}&id=#{OTHER_VIDEO}"),
+        request("/companion/latest_version", "id=#{APPROVED_VIDEO}&id=#{OTHER_VIDEO}"),
+        request("/companion/latest_version", "id=#{APPROVED_VIDEO}&%69d=#{OTHER_VIDEO}"),
+        request("/companion/download", method: "POST", body: "id=#{APPROVED_VIDEO}&id=#{OTHER_VIDEO}"),
+        request("/companion/download", method: "POST", body: "%69d=#{APPROVED_VIDEO}&id=#{OTHER_VIDEO}"),
+        # Only URL-encoded forms are parsed the same way on both sides
+        request("/companion/download", method: "POST", content_type: "multipart/form-data; boundary=b",
+          body: "--b\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n#{OTHER_VIDEO}\r\n--b--\r\n&id=#{APPROVED_VIDEO}&"),
+        request("/companion/download", method: "POST", content_type: "application/json", body: "id=#{APPROVED_VIDEO}"),
+        request("/companion/download", method: "POST", content_type: nil, body: "id=#{APPROVED_VIDEO}"),
+      }.each do |req|
+        expect(allowed?(req)).to eq(false), "#{req.method} #{req.path}?#{req.raw_query} #{req.raw_body}"
+      end
+    end
+
+    it "allows the canonical companion endpoints of approved videos" do
+      {
+        request("/companion/latest_version", "id=#{APPROVED_VIDEO}&itag=18&local=true"),
+        request("/companion/api/manifest/dash/id/#{APPROVED_VIDEO}", "local=true"),
+        request("/companion/api/v1/captions/#{APPROVED_VIDEO}", "label=English+%28auto%29"),
+        request("/companion/download", method: "POST", body: "id=#{APPROVED_VIDEO}&title=a+b&download_widget=%7B%22itag%22%3A18%7D"),
+        request("/companion/download", method: "POST", content_type: "Application/X-WWW-Form-Urlencoded; charset=UTF-8", body: "id=#{APPROVED_VIDEO}"),
+        request("/companion/videoplayback", "expire=1&id=o-abc&host=rr1.googlevideo.com"),
+      }.each do |req|
+        expect(allowed?(req)).to eq(true), "#{req.method} #{req.path}?#{req.raw_query} #{req.raw_body}"
+      end
+    end
+
+    it "checks thumbnails and storyboards of videos" do
+      expect(allowed?(request("/vi/#{APPROVED_VIDEO}/hqdefault.jpg"))).to eq(true)
+      expect(allowed?(request("/vi/#{APPROVED_VIDEO}/maxres.jpg"))).to eq(true)
+      expect(allowed?(request("/sb/i/#{APPROVED_VIDEO}/storyboard3_L1/M0.jpg", "sigh=x"))).to eq(true)
+      expect(allowed?(request("/sb/i9/#{APPROVED_VIDEO}/storyboard3_L2/M1.jpg", "sigh=x", "OPTIONS"))).to eq(true)
+
+      expect(allowed?(request("/vi/#{OTHER_VIDEO}/hqdefault.jpg"))).to eq(false)
+      expect(allowed?(request("/vi/#{UNKNOWN_VIDEO}/mqdefault.jpg"))).to eq(false)
+      expect(allowed?(request("/vi/..%2F#{OTHER_VIDEO}/hqdefault.jpg"))).to eq(false)
+      expect(allowed?(request("/sb/i/#{OTHER_VIDEO}/storyboard3_L1/M0.jpg", "sigh=x"))).to eq(false)
+    end
+
+    it "passes media proxies not tied to a video ID through (documented limitation)" do
       {
         request("/videoplayback", "expire=1&id=o-abc"),
-        request("/vi/#{OTHER_VIDEO}/hqdefault.jpg"),
         request("/api/manifest/hls_variant/abc"),
         request("/api/manifest/dash/id/videoplayback", "expire=1"),
       }.each do |req|
@@ -296,7 +376,7 @@ Spectator.describe Invidious::RestrictedMode do
 
     it "leaves unrelated pages alone" do
       {"/", "/preferences", "/login", "/feed/subscriptions", "/feed/history",
-       "/search", "/c/SomeBrand", "/vi/#{OTHER_VIDEO}/hqdefault.jpg", "/feeds/videos.xml"}.each do |path|
+       "/search", "/c/SomeBrand", "/feeds/videos.xml"}.each do |path|
         expect(RM.classify(request(path))).to eq([] of RM::Target), path
       end
     end

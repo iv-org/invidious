@@ -97,6 +97,19 @@ Spectator.describe Config do
       YAML
 
       expect(config.restricted_mode.enabled).to eq(true)
+      # Administrators' subscriptions are an explicit opt-in
+      expect(config.restricted_mode.admin_subscriptions).to eq(false)
+      expect(config.restricted_mode_errors).to be_empty
+    end
+
+    it "only approves administrators' subscriptions when explicitly enabled" do
+      config = construct_config <<-YAML
+        admins: ["parent"]
+        restricted_mode:
+          enabled: true
+          admin_subscriptions: true
+      YAML
+
       expect(config.restricted_mode.admin_subscriptions).to eq(true)
       expect(config.restricted_mode_errors).to be_empty
     end
