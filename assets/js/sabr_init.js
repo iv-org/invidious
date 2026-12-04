@@ -68,6 +68,8 @@
 
         var errorDiv;
         if (window.SABRPlayer && SABRPlayer.createErrorDisplay) {
+            // A failed dependency gets here before start() set the messages
+            if (SABRPlayer.setMessages) SABRPlayer.setMessages(readMessages(container));
             errorDiv = SABRPlayer.createErrorDisplay(lines);
         } else {
             errorDiv = document.createElement('div');
