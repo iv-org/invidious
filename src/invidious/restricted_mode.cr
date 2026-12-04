@@ -282,18 +282,33 @@ module Invidious::RestrictedMode
   # -------------------
 
   # Routes that send the `continuation` parameter to YouTube as a browse
-  # request (`Channel::Tabs`, `Channels::Playlists.fetch_channel_playlists`):
-  # the token must be a browse request of the channel of the path.
-  CHANNEL_BROWSE_CONTINUATION_ROUTES = Set{
-    "GET /channel/:ucid", "GET /channel/:ucid/home", "GET /channel/:ucid/videos",
-    "GET /channel/:ucid/shorts", "GET /channel/:ucid/streams",
-    "GET /api/v1/channels/:ucid/videos", "GET /api/v1/channels/:ucid/shorts",
-    "GET /api/v1/channels/:ucid/streams",
+  # request (`Channel::Tabs`): the token must be a browse request of the
+  # channel of the path, for the tab the route lists. The value is the field
+  # of the tab message in the `params` of the request, as built by
+  # `Channel::Tabs.make_initial_*_ctoken` (videos: 15, shorts: 10, live
+  # streams: 14).
+  #
+  # The home and videos pages of auto-generated channels send it to
+  # `Channels::Playlists.fetch_channel_playlists` instead: those tokens come
+  # from YouTube and their shape can't be derived from the code, so they
+  # are refused (no "load more" there for restricted requesters).
+  CHANNEL_BROWSE_CONTINUATION_TABS = {
+    "GET /channel/:ucid"                 => 15_i64,
+    "GET /channel/:ucid/home"            => 15_i64,
+    "GET /channel/:ucid/videos"          => 15_i64,
+    "GET /channel/:ucid/shorts"          => 10_i64,
+    "GET /channel/:ucid/streams"         => 14_i64,
+    "GET /api/v1/channels/:ucid/videos"  => 15_i64,
+    "GET /api/v1/channels/:ucid/shorts"  => 10_i64,
+    "GET /api/v1/channels/:ucid/streams" => 14_i64,
   }
 
   # Routes that send the `continuation` parameter as the `params` of a
   # browse request of the channel of the path
-  # (`Channels::Community.fetch_channel_community`)
+  # (`Channels::Community.fetch_channel_community`). The cursor is opaque
+  # YouTube data (see `Channels::Community.extract_channel_community_cursor`)
+  # that can name any post: it is refused for restricted requesters, like
+  # the continuations of post comments.
   CHANNEL_CURSOR_CONTINUATION_ROUTES = Set{
     "GET /channel/:ucid/community", "GET /channel/:ucid/posts",
     "GET /api/v1/channels/:ucid/community", "GET /api/v1/channels/:ucid/posts",
@@ -331,10 +346,10 @@ module Invidious::RestrictedMode
     token = values.size == 1 ? values[0] : nil
 
     bound =
-      if CHANNEL_BROWSE_CONTINUATION_ROUTES.includes?(key)
-        token && channel_continuation_bound?(token, req.params["ucid"]? || "")
+      if tab = CHANNEL_BROWSE_CONTINUATION_TABS[key]?
+        token && channel_continuation_bound?(token, req.params["ucid"]? || "", tab)
       elsif CHANNEL_CURSOR_CONTINUATION_ROUTES.includes?(key)
-        token && community_cursor_bound?(token, req.params["ucid"]? || "")
+        false
       elsif VIDEO_COMMENTS_CONTINUATION_ROUTES.includes?(key)
         token && comments_continuation_bound?(token, req.params["id"]? || "")
       elsif key == "GET /api/v1/post/:id/comments"
@@ -361,10 +376,16 @@ module Invidious::RestrictedMode
 
   VIDEO_ID_REGEX = /\A[A-Za-z0-9_-]{11}\z/
 
-  # Whether *token* is the continuation of a browse request of the channel
-  # *ucid*: a single browse request, whose browse ID (given once) is *ucid*,
-  # without unknown fields, and that doesn't mention any other channel.
-  def channel_continuation_bound?(token : String, ucid : String) : Bool
+  # Tab part of the client side identifier of a browse request (`videos102`)
+  BROWSE_FEED_SUFFIX_REGEX = /\A[a-z0-9]{0,16}\z/
+
+  # Whether *token* is the continuation of the tab *tab* (see
+  # `CHANNEL_BROWSE_CONTINUATION_TABS`) of the channel *ucid*: a single
+  # browse request, whose browse ID (given once) is *ucid*, whose params
+  # (given once) are exactly `{110: {3: {<tab>: message}}}` like the ones
+  # built by `Channel::Tabs`, without unknown fields, and that doesn't
+  # mention any other channel.
+  def channel_continuation_bound?(token : String, ucid : String, tab : Int64) : Bool
     return false if !CHANNEL_ID_REGEX.matches?(ucid)
     return false if (bytes = decode_token(token)).nil?
     return false if (top = parse_protobuf(bytes)).nil?
@@ -374,26 +395,40 @@ module Invidious::RestrictedMode
 
     browse_ids = browse.select { |field| field.number == 2 }
     return false if browse_ids.size != 1 || String.new(browse_ids[0].data) != ucid
-    return false if browse.count { |field| field.number == 3 } > 1
 
-    # Client side identifier ("browse-feed<channel ID><tab>"): same channel
-    browse.each do |field|
-      next if field.number != 35
-      text = String.new(field.data).scrub
-      return false if !text.includes?(ucid) || text.scan(CHANNEL_ID_REGEX).any? { |match| match[0] != ucid }
+    # Client side identifier ("browse-feed<channel ID><tab>"): same channel,
+    # and a suffix too short to hide anything
+    identifiers = browse.select { |field| field.number == 35 }
+    return false if identifiers.size > 1
+    identifiers.each do |field|
+      text = String.new(field.data)
+      return false if !text.valid_encoding? || !text.starts_with?("browse-feed#{ucid}")
+      return false if !BROWSE_FEED_SUFFIX_REGEX.matches?(text[("browse-feed#{ucid}".size)..])
     end
 
-    return only_channel?(bytes, ucid)
+    # Params: the tab of the route, nothing else
+    params = browse.select { |field| field.number == 3 }
+    return false if params.size != 1
+    return false if (message = tab_message(params[0].data, tab)).nil?
+
+    return only_channel?(message, ucid)
   end
 
-  # Whether *cursor* (the `params` of a browse request of the channel *ucid*,
-  # see `Channels::Community.produce_channel_community_continuation`) is a
-  # protobuf message that doesn't mention any other channel.
-  def community_cursor_bound?(cursor : String, ucid : String) : Bool
-    return false if !CHANNEL_ID_REGEX.matches?(ucid)
-    return false if (bytes = decode_token(cursor)).nil?
-    return false if parse_protobuf(bytes).nil?
-    return only_channel?(bytes, ucid)
+  # The tab message of channel tab *params* (`{110: {3: {<tab>: message}}}`,
+  # base64 text, see `Channel::Tabs.channel_ctoken_wrap`), or nil when the
+  # params are anything else.
+  private def tab_message(params : Bytes, tab : Int64) : Bytes?
+    text = String.new(params)
+    return nil if !text.valid_encoding? || (data = decode_token(text)).nil?
+
+    {110_i64, 3_i64, tab}.each do |number|
+      fields = parse_protobuf(data)
+      return nil if fields.nil? || fields.size != 1
+      return nil if fields[0].number != number || !fields[0].wire_type.length_delimited?
+      data = fields[0].data
+    end
+
+    return parse_protobuf(data).nil? ? nil : data
   end
 
   # Whether *token* is a continuation of the comments of the video *id*
@@ -417,36 +452,87 @@ module Invidious::RestrictedMode
     return false if ids.size != 1 || !ids[0].wire_type.length_delimited? || String.new(ids[0].data) != id
 
     texts = [] of String
-    collect_texts(bytes, texts)
+    return false if !collect_texts(bytes, texts, VIDEO_ID_SIZE)
     return texts.none? { |text| VIDEO_ID_REGEX.matches?(text) && text != id }
   end
 
   # No other channel ID is mentioned in the token (in its fields, nested
-  # messages, or base64 encoded nested messages)
+  # messages, or base64 or percent encoded nested data), and nothing in it
+  # that could hide one is unreadable.
   private def only_channel?(bytes : Bytes, ucid : String) : Bool
     texts = [] of String
-    collect_texts(bytes, texts)
+    return false if !collect_texts(bytes, texts, CHANNEL_ID_SIZE)
     return texts.all? do |text|
       text.scan(STANDALONE_CHANNEL_ID_REGEX).all? { |match| match[0] == ucid }
     end
   end
 
-  private MAX_TOKEN_DEPTH = 6
+  private CHANNEL_ID_SIZE = 24
+  private VIDEO_ID_SIZE   = 11
+
+  # Nesting levels (messages, base64 or percent encoded data) and texts
+  # read in a token before giving up (and refusing it)
+  private MAX_TOKEN_DEPTH =   16
+  private MAX_TOKEN_TEXTS = 4096
+
+  # Text that could be base64 (either alphabet) and/or percent encoded data,
+  # possibly malformed (padding, line breaks, ...)
+  private ENCODED_LOOKING_REGEX = /\A[A-Za-z0-9+\/_=%\s-]+\z/
 
   # Collects the text of *bytes* and of every length delimited field of the
-  # messages it contains, recursively, including base64 encoded messages.
-  private def collect_texts(bytes : Bytes, texts : Array(String), depth = 0)
+  # messages it contains, recursively, including base64 encoded data and
+  # percent decoded text.
+  #
+  # Returns false (fail closed) when something long enough to hide an ID of
+  # *min_size* characters can't be fully read: the nesting is too deep, or
+  # it looks encoded (base64 or percent encoding) but can't be decoded and
+  # isn't a protobuf message either (e.g. percent encoded twice, or base64
+  # with stray characters).
+  private def collect_texts(bytes : Bytes, texts : Array(String), min_size : Int32, depth = 0) : Bool
+    # Too short to contain an ID, in any encoding
+    return true if bytes.size < min_size
+    return false if depth >= MAX_TOKEN_DEPTH || texts.size >= MAX_TOKEN_TEXTS
+
     text = String.new(bytes)
     texts << text.scrub
-    return if depth >= MAX_TOKEN_DEPTH
 
-    parse_protobuf(bytes).try &.each do |field|
-      collect_texts(field.data, texts, depth + 1) if field.wire_type.length_delimited?
+    fields = parse_protobuf(bytes)
+    fields.try &.each do |field|
+      next if !field.wire_type.length_delimited?
+      return false if !collect_texts(field.data, texts, min_size, depth + 1)
     end
 
-    if text.valid_encoding? && (decoded = decode_token(text))
-      collect_texts(decoded, texts, depth + 1)
+    return true if !text.valid_encoding? || !ENCODED_LOOKING_REGEX.matches?(text)
+
+    # Percent decoded text (e.g. a percent encoded ID)
+    if text.includes?('%')
+      begin
+        unescaped = URI.decode(text)
+      rescue
+        return false
+      end
+      return false if unescaped.includes?('%') && fields.nil?
+      return false if !collect_texts(unescaped.to_slice, texts, min_size, depth + 1)
     end
+
+    # Base64, strictly, or the way a lenient decoder would read it (line
+    # breaks, bad padding, ...)
+    if decoded = decode_token(text) || lenient_base64(text)
+      return collect_texts(decoded, texts, min_size, depth + 1)
+    end
+
+    # Looks encoded but can't be read: only fine when it is a message, whose
+    # fields were read above
+    return !fields.nil?
+  end
+
+  # Base64 decoding ignoring white space and padding errors, or nil
+  private def lenient_base64(text : String) : Bytes?
+    data = text.gsub(/\s/, "").rstrip('=')
+    return nil if data.empty? || data.size % 4 == 1 || !/\A[A-Za-z0-9+\/_-]+\z/.matches?(data)
+    return Base64.decode(data)
+  rescue
+    return nil
   end
 
   TOKEN_REGEX = /\A(?:[A-Za-z0-9_-]+|[A-Za-z0-9+\/]+)={0,2}\z/

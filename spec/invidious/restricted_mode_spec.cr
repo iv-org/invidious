@@ -144,13 +144,80 @@ private def channel_tab_token(ucid : String, params : String = videos_tab_params
   return encode_token({"80226972:embedded" => {"2:string" => ucid, "3:string" => params}}, percent)
 end
 
-# Routes that send the client token to YouTube as a channel browse request
-private CHANNEL_TAB_PATHS = {
-  "/channel/#{APPROVED_UCID}", "/channel/#{APPROVED_UCID}/home",
-  "/channel/#{APPROVED_UCID}/videos", "/channel/#{APPROVED_UCID}/shorts",
-  "/channel/#{APPROVED_UCID}/streams", "/api/v1/channels/#{APPROVED_UCID}/videos",
-  "/api/v1/channels/#{APPROVED_UCID}/shorts", "/api/v1/channels/#{APPROVED_UCID}/streams",
+# Routes that send the client token to YouTube as a channel browse request,
+# and the field of the tab message (`110.3.<field>` in the `params`) that
+# the code's own builder produces for them (see Channel::Tabs)
+private CHANNEL_TAB_FIELDS = {
+  "/channel/#{APPROVED_UCID}"                 => 15,
+  "/channel/#{APPROVED_UCID}/home"            => 15,
+  "/channel/#{APPROVED_UCID}/videos"          => 15,
+  "/channel/#{APPROVED_UCID}/shorts"          => 10,
+  "/channel/#{APPROVED_UCID}/streams"         => 14,
+  "/api/v1/channels/#{APPROVED_UCID}/videos"  => 15,
+  "/api/v1/channels/#{APPROVED_UCID}/shorts"  => 10,
+  "/api/v1/channels/#{APPROVED_UCID}/streams" => 14,
 }
+
+private CHANNEL_TAB_PATHS = CHANNEL_TAB_FIELDS.keys
+
+# `params` of a channel tab: `{110: {3: {<field>: tab}}}`
+private def tab_params(field : Int32, tab, percent = true) : String
+  return encode_token({"110:embedded" => {"3:embedded" => {"#{field}:embedded" => tab}}}, percent)
+end
+
+# Shape of the following pages: the tab message carries an opaque cursor
+private def next_page_token(ucid : String, field : Int32, cursor : String) : String
+  tab = {
+    "1:embedded" => {"1:string" => cursor},
+    "2:embedded" => {"1:string" => "00000000-0000-0000-0000-000000000000"},
+    "8:embedded" => {"1:string" => "00000000-0000-0000-0000-000000000000", "3:varint" => 4_i64},
+  }
+  return encode_token({"80226972:embedded" => {
+    "2:string" => ucid, "3:string" => tab_params(field, tab), "35:string" => "browse-feed#{ucid}videos102",
+  }})
+end
+
+# Token of the code's own builder for the tab of *field*
+private def builder_token(ucid : String, field : Int32, sort_by = "newest") : String
+  case field
+  when 15 then Invidious::Channel::Tabs.make_initial_videos_ctoken(ucid, sort_by)
+  when 10 then Invidious::Channel::Tabs.make_initial_shorts_ctoken(ucid, sort_by)
+  else         Invidious::Channel::Tabs.make_initial_livestreams_ctoken(ucid, sort_by)
+  end
+end
+
+# Channel tab token whose tab message is {1: {1: *hidden*}}
+private def hidden_tab_token(field : Int32, hidden : String) : String
+  return channel_tab_token(APPROVED_UCID, tab_params(field, {"1:embedded" => {"1:string" => hidden}}))
+end
+
+private def nested_base64(text : String, layers : Int32) : String
+  layers.times { text = Base64.urlsafe_encode(text) }
+  return text
+end
+
+# Every character percent encoded, twice
+private def double_percent(text : String) : String
+  return text.each_char.map { |char| "%%25%02X" % char.ord }.join
+end
+
+# Encodings of *text* that a lenient decoder could still read
+private def evasive_encodings(text : String) : Array(String)
+  b64 = Base64.strict_encode(text)
+  unpadded = Base64.urlsafe_encode(text, padding: false)
+  return [
+    nested_base64(text, 3),
+    nested_base64(text, 7),
+    nested_base64(text, 20),
+    double_percent(text),
+    double_percent(Base64.urlsafe_encode(text)),
+    b64[0, 8] + "\n" + b64[8..],
+    b64[0, 8] + "\r\n " + b64[8..],
+    unpadded + "=",
+    unpadded + "===",
+    b64.rstrip('=') + "=x",
+  ]
+end
 
 # Query string carrying a continuation token
 private def ctoken(token : String) : String
@@ -579,11 +646,79 @@ Spectator.describe Invidious::RestrictedMode do
 
   context "continuation tokens" do
     it "accepts channel tab continuations of the approved channel of the path" do
-      CHANNEL_TAB_PATHS.each do |path|
-        expect(allowed?(request(path, ctoken(channel_tab_token(APPROVED_UCID))))).to eq(true), path
-        expect(allowed?(request(path, ctoken(channel_tab_token(APPROVED_UCID, percent: false))))).to eq(true), path
-        expect(allowed?(request(path, ctoken(Invidious::Channels::Community.produce_channel_community_continuation(APPROVED_UCID, "cursor"))))).to eq(true), path
-        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "3:string" => videos_tab_params, "35:string" => "browse-feed#{APPROVED_UCID}videos102"}}))))).to eq(true), path
+      CHANNEL_TAB_FIELDS.each do |path, field|
+        {"newest", "popular", "oldest"}.each do |sort_by|
+          token = builder_token(APPROVED_UCID, field, sort_by)
+          expect(allowed?(request(path, ctoken(token)))).to eq(true), "#{path} #{sort_by}"
+          expect(allowed?(request(path, ctoken(URI.decode_www_form(token))))).to eq(true), "#{path} #{sort_by}"
+        end
+        expect(allowed?(request(path, ctoken(next_page_token(APPROVED_UCID, field, Base64.urlsafe_encode("\x08\x01\x12\x04page")))))).to eq(true), path
+        expect(allowed?(request(path, ctoken(next_page_token(APPROVED_UCID, field, "CgYIAhAAGAA%3D"))))).to eq(true), path
+      end
+
+      expect(allowed?(request("/channel/#{APPROVED_UCID}/videos", ctoken(channel_tab_token(APPROVED_UCID))))).to eq(true)
+      expect(allowed?(request("/channel/#{APPROVED_UCID}/videos", ctoken(channel_tab_token(APPROVED_UCID, percent: false))))).to eq(true)
+      expect(allowed?(request("/channel/#{APPROVED_UCID}/videos", ctoken(encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "3:string" => videos_tab_params, "35:string" => "browse-feed#{APPROVED_UCID}videos102"}}))))).to eq(true)
+    end
+
+    it "refuses channel continuations whose params aren't the tab of the path" do
+      other_params = {
+        # Other tabs of the channel (see Channels::Playlists, Channels::Community)
+        "EglwbGF5bGlzdHMYAyABMAHyBgQKAkIA", "EglwbGF5bGlzdHMYBCABMAHyBgQKAkIA",
+        "EgVwb3N0c_IGBAoCSgA%3D",
+        encode_token({"2:string" => "channels"}), encode_token({"2:string" => "featured"}),
+        encode_token({"2:string" => "courses"}), encode_token({"2:string" => "podcasts"}),
+        encode_token({"2:string" => "playlists", "110:embedded" => {"3:embedded" => {"15:embedded" => {"4:varint" => 4_i64}}}}),
+        # Tab message with something next to it, or another message
+        encode_token({"110:embedded" => {"3:embedded" => {"15:embedded" => {"4:varint" => 4_i64}}}, "2:string" => "playlists"}),
+        encode_token({"110:embedded" => {"3:embedded" => {"15:embedded" => {"4:varint" => 4_i64}, "16:varint" => 1_i64}}}),
+        encode_token({"110:embedded" => {"3:embedded" => {"15:embedded" => {"4:varint" => 4_i64}}, "4:varint" => 1_i64}}),
+        encode_token({"110:embedded" => {"3:embedded" => {"15:0:embedded" => {"4:varint" => 4_i64}, "15:1:embedded" => {"4:varint" => 4_i64}}}}),
+        encode_token({"110:embedded" => {"1:embedded" => {"8:string" => ""}}}),
+        encode_token({"110:embedded" => {"3:embedded" => {"15:varint" => 4_i64}}}),
+        tab_params(15, {} of String => String),
+        "", "garbage", "cursor",
+      }
+
+      CHANNEL_TAB_FIELDS.each do |path, field|
+        # Home of the channel (no params)
+        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID}}))))).to eq(false), path
+        expect(allowed?(request(path, ctoken(encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "35:string" => "browse-feed#{APPROVED_UCID}featured"}}))))).to eq(false), path
+        # Client side identifier hiding data
+        {"browse-feed#{APPROVED_UCID}#{Base64.urlsafe_encode(" #{UNAPPROVED_UCID}")}", "x-browse-feed#{APPROVED_UCID}videos",
+         "browse-feed#{APPROVED_UCID}videos102videos102", "browse-feed#{APPROVED_UCID}%55C"}.each do |identifier|
+          token = encode_token({"80226972:embedded" => {"2:string" => APPROVED_UCID, "3:string" => videos_tab_params, "35:string" => identifier}})
+          expect(allowed?(request("/channel/#{APPROVED_UCID}/videos", ctoken(token)))).to eq(false), identifier
+        end
+        # Community continuation (see Channels::Community.produce_channel_community_continuation)
+        expect(allowed?(request(path, ctoken(Invidious::Channels::Community.produce_channel_community_continuation(APPROVED_UCID, "cursor"))))).to eq(false), path
+
+        other_params.each do |params|
+          expect(allowed?(request(path, ctoken(channel_tab_token(APPROVED_UCID, params))))).to eq(false), "#{path} #{params}"
+        end
+
+        # The other tabs (videos, shorts, streams)
+        {15, 10, 14}.each do |other|
+          next if other == field
+          expect(allowed?(request(path, ctoken(builder_token(APPROVED_UCID, other))))).to eq(false), "#{path} #{other}"
+        end
+      end
+    end
+
+    it "refuses channel continuations hiding another channel in nested encodings" do
+      hidden = " #{UNAPPROVED_UCID}"
+      CHANNEL_TAB_FIELDS.each do |path, field|
+        expect(allowed?(request(path, ctoken(hidden_tab_token(field, Base64.urlsafe_encode(hidden)))))).to eq(false), path
+        evasive_encodings(hidden).each do |encoded|
+          expect(allowed?(request(path, ctoken(hidden_tab_token(field, encoded))))).to eq(false), "#{path} #{encoded.inspect}"
+        end
+        # A protobuf message naming the channel, nested
+        message = String.new(Protodec::Any.from_json(Protodec::Any.cast_json({"2:string" => UNAPPROVED_UCID})))
+        evasive_encodings(message).each do |encoded|
+          expect(allowed?(request(path, ctoken(hidden_tab_token(field, encoded))))).to eq(false), "#{path} #{encoded.inspect}"
+        end
+        # The approved channel itself, nested, is fine
+        expect(allowed?(request(path, ctoken(hidden_tab_token(field, nested_base64(" #{APPROVED_UCID}", 3)))))).to eq(true), path
       end
     end
 
@@ -626,13 +761,19 @@ Spectator.describe Invidious::RestrictedMode do
       end
     end
 
-    it "only accepts community cursors without another channel" do
+    it "refuses community cursors (opaque YouTube data, can't be bound to the channel)" do
+      # Shape returned by Channels::Community.extract_channel_community_cursor
       cursor = encode_token({"53:embedded" => {"3:embedded" => {"2:string" => "Ugkx-cursor"}, "4:varint" => 2_i64}}, percent: false)
+      # Same shape, naming a post of another channel
+      foreign_post = encode_token({"53:embedded" => {"3:embedded" => {"2:string" => "UgkxFOREIGNfOREIGNfOREIGNfOREIGNfOR"}, "4:varint" => 2_i64}}, percent: false)
       foreign = encode_token({"53:embedded" => {"3:embedded" => {"2:string" => UNAPPROVED_UCID}}}, percent: false)
 
       {"/channel/#{APPROVED_UCID}/community", "/channel/#{APPROVED_UCID}/posts",
        "/api/v1/channels/#{APPROVED_UCID}/community", "/api/v1/channels/#{APPROVED_UCID}/posts"}.each do |path|
-        expect(allowed?(request(path, ctoken(cursor)))).to eq(true), path
+        # First page: no continuation
+        expect(allowed?(request(path))).to eq(true), path
+        expect(allowed?(request(path, ctoken(cursor)))).to eq(false), path
+        expect(allowed?(request(path, ctoken(foreign_post)))).to eq(false), path
         expect(allowed?(request(path, ctoken(foreign)))).to eq(false), path
         expect(allowed?(request(path, ctoken("garbage!")))).to eq(false), path
         expect(allowed?(request(path, ctoken("")))).to eq(false), path
@@ -667,6 +808,21 @@ Spectator.describe Invidious::RestrictedMode do
       expect(allowed?(request(path, ctoken(mixed_comments_token(OTHER_VIDEO, APPROVED_VIDEO))))).to eq(false)
       expect(allowed?(request(path, ctoken(encode_token({"2:0:embedded" => {"2:string" => APPROVED_VIDEO}, "2:1:embedded" => {"2:string" => OTHER_VIDEO}}))))).to eq(false)
       expect(allowed?(request(path, ctoken(encode_token({"2:embedded" => {"2:0:string" => APPROVED_VIDEO, "2:1:string" => OTHER_VIDEO}}))))).to eq(false)
+    end
+
+    it "refuses video comment continuations hiding another video in nested encodings" do
+      path = "/api/v1/comments/#{APPROVED_VIDEO}"
+      [nested_base64(OTHER_VIDEO, 7), nested_base64(OTHER_VIDEO, 20), double_percent(OTHER_VIDEO),
+       double_percent(Base64.urlsafe_encode(OTHER_VIDEO)),
+       Base64.strict_encode(OTHER_VIDEO).insert(6, "\n"), Base64.urlsafe_encode(OTHER_VIDEO, padding: false) + "===",
+       "#{Base64.urlsafe_encode(OTHER_VIDEO)}=x"].each do |encoded|
+        token = encode_token({
+          "2:embedded" => {"2:string" => APPROVED_VIDEO},
+          "3:varint"   => 6_i64,
+          "6:embedded" => {"1:string" => encoded, "4:embedded" => {"4:string" => APPROVED_VIDEO, "6:varint" => 0_i64}, "5:varint" => 20_i64},
+        })
+        expect(allowed?(request(path, ctoken(token)))).to eq(false), encoded.inspect
+      end
     end
 
     it "refuses video comment continuations that can't be bound to the video" do
