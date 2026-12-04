@@ -1678,17 +1678,6 @@ var SABRPlayer = (function () {
       // the manifest and the player configuration.
       if (generation !== loadGeneration) throw new Error('Load superseded');
 
-      // Register the sabr: scheme before loading (idempotent re-registration is fine).
-      if (!isLive && window.setupSabrScheme && SABRPlayer._lastSabrData) {
-        if (sabrStream) {
-          try { sabrStream.cleanup(); } catch (e) {}
-        }
-        sabrStream = window.setupSabrScheme(
-          SABRPlayer._lastSabrData, getPlayer, getManifest, getPlayerWidth, getPlayerHeight, poTokenMinter()
-        );
-        wireSabrStream(loadVideo);
-      }
-
       // Capture the parsed manifest once Shaka has loaded it, so the sabr:
       // scheme plugin can read variant/segment indices from it. Install once per
       // player instance (loadVideo re-runs on every reload).
@@ -1752,6 +1741,18 @@ var SABRPlayer = (function () {
       var mediaSourceClass = window.ManagedMediaSource || window.MediaSource;
       if (isLive && (!mediaSourceClass || typeof mediaSourceClass.isTypeSupported !== 'function')) {
         throw new Error('This browser can only play live streams by loading them directly from YouTube.');
+      }
+      // Register the sabr: scheme only now, right before loading: Shaka looks the
+      // scheme up on each request, so until then the stream still playing (on a
+      // server-requested reload) keeps its own handler and session.
+      if (!isLive && window.setupSabrScheme && SABRPlayer._lastSabrData) {
+        if (sabrStream) {
+          try { sabrStream.cleanup(); } catch (e) {}
+        }
+        sabrStream = window.setupSabrScheme(
+          SABRPlayer._lastSabrData, getPlayer, getManifest, getPlayerWidth, getPlayerHeight, poTokenMinter()
+        );
+        wireSabrStream(loadVideo);
       }
       liveManifest = isLive ? { uri: manifestUri, mimeType: manifestMimeType } : null;
       if (ui) ui.configure({ overflowMenuButtons: overflowMenuButtons(isLive) });
