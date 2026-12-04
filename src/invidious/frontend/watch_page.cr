@@ -27,6 +27,13 @@ module Invidious::Frontend::WatchPage
       return "<p id=\"download\">#{I18n.translate(locale, "dmca_content")}</p>"
     end
 
+    # Without Invidious companion a video has no stream to download, and may
+    # have no captions either: don't show an empty list
+    if video_assets.full_videos.empty? && video_assets.video_streams.empty? &&
+       video_assets.audio_streams.empty? && video_assets.captions.empty?
+      return ""
+    end
+
     url = "/download"
     if (CONFIG.invidious_companion.present?)
       invidious_companion = CONFIG.invidious_companion.sample

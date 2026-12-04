@@ -77,11 +77,23 @@ we're going to need to do it here in order to allow for translations.
 %>
 </script>
 
+<% unplayable_reason = video.unplayable_reason %>
+<% if unplayable_reason.nil? %>
 <div id="player-container" class="h-box">
     <%= rendered "components/player" %>
 </div>
+<% end %>
 
 <div class="h-box">
+    <% if unplayable_reason %>
+        <h3>
+            <%= I18n.translate(locale, "error_from_youtube_unplayable") %> <%= unplayable_reason %>
+        </h3>
+        <% if video.subreason %>
+        <p><%= video.subreason %></p>
+        <% end %>
+        <%= Errors.error_redirect_helper(env) %>
+    <% end %>
     <h1>
         <%= Invidious::Frontend::VideoTitle.to_html(video.title) %>
         <% if (length_seconds = video.length_seconds) && length_seconds > 0 %>
@@ -100,17 +112,13 @@ we're going to need to do it here in order to allow for translations.
         <% end %>
     </h1>
 
-    <% if !video.is_listed %>
+    <% if !video.is_listed && !video.error_only? %>
         <h3>
             <i class="icon ion-ios-unlock"></i> <%= I18n.translate(locale, "Unlisted") %>
         </h3>
     <% end %>
 
-    <% if video.reason %>
-        <h3>
-            <%= video.reason %>
-        </h3>
-    <% elsif video.premiere_timestamp.try &.> Time.utc %>
+    <% if video.premiere_timestamp.try &.> Time.utc %>
         <h3>
             <%= video.premiere_timestamp.try { |t| I18n.translate(locale, "Premieres in `x`", recode_date((t - Time.utc).ago, locale)) } %>
         </h3>
@@ -225,7 +233,7 @@ we're going to need to do it here in order to allow for translations.
             <p id="wilson" style="display: none; visibility: hidden;"></p>
             <p id="rating" style="display: none; visibility: hidden;"></p>
             <p id="engagement" style="display: none; visibility: hidden;"></p>
-            <% if video.allowed_regions.size != REGIONS.size %>
+            <% if video.allowed_regions.size != REGIONS.size && !video.error_only? %>
                 <p id="allowed_regions">
                     <% if video.allowed_regions.size < REGIONS.size // 2 %>
                         <%= I18n.translate(locale, "Whitelisted regions: ") %><%= video.allowed_regions.join(", ") %>
@@ -263,7 +271,7 @@ we're going to need to do it here in order to allow for translations.
             <p id="published-date">
                 <% if video.premiere_timestamp.try &.> Time.utc %>
                     <b><%= video.premiere_timestamp.try { |t| I18n.translate(locale, "Premieres `x`", t.to_s("%B %-d, %R UTC")) } %></b>
-                <% else %>
+                <% elsif !video.error_only? %>
                     <b><%= I18n.translate(locale, "Shared `x`", video.published.to_s("%B %-d, %Y")) %></b>
                 <% end %>
             </p>

@@ -37,6 +37,8 @@ struct ConfigPreferences
   property player_style : String = "invidious"
   property quality : String = "dash"
   property quality_dash : String = "auto"
+  property quality_sabr : String = "vp9"
+  property quality_sabr_resolution : String = "auto"
   property default_home : String? = "Popular"
   property feed_menu : Array(String) = ["Popular", "Trending", "Subscriptions", "Playlists"]
   property automatic_instance_redirect : Bool = false
@@ -170,7 +172,8 @@ class Config
   property host_binding : String = "0.0.0.0"
   # Path and permissions to make Invidious listen on a UNIX socket instead of a TCP port
   property socket_binding : SocketBindingConfig? = nil
-  # Pool size for HTTP requests to youtube.com and ytimg.com (each domain has a separate pool of `pool_size`)
+  # Pool size for HTTP requests to youtube.com and ytimg.com (each domain has a separate pool of `pool_size`).
+  # Also the maximum number of concurrent requests to one host through the SABR proxy (/proxy).
   property pool_size : Int32 = 100
   # HTTP Proxy configuration
   property http_proxy : HTTPProxyConfig? = nil
@@ -206,6 +209,15 @@ class Config
     property goal_buffer_length : Int32? = 30
     property max_goal_buffer_length : Int32? = 60
   end
+
+  # Without Invidious companion, the server gets no player data (streams,
+  # captions, storyboards): videos are only played by the SABR player, which
+  # gets them in the browser. The endpoints serving that data answer 403.
+  def player_backend? : Bool
+    invidious_companion.present?
+  end
+
+  NO_PLAYER_BACKEND_MESSAGE = "This endpoint isn't available."
 
   def disabled?(option)
     case disabled = CONFIG.disable_proxy
@@ -309,7 +321,14 @@ class Config
         end
       end
     else
-      puts("WARNING: Invidious companion is required to view and playback videos. For more information see https://docs.invidious.io/installation/")
+      # SABR streams through the /proxy route, so `disable_proxy` disables it along with DASH
+      disabled = config.disable_proxy
+      sabr_disabled = disabled.is_a?(Bool) ? disabled : (disabled.try(&.includes?("dash")) || false)
+      if sabr_disabled
+        puts("WARNING: Without Invidious companion, and with the SABR player disabled by 'disable_proxy', videos can't be played. Configure Invidious companion. For more information see https://docs.invidious.io/installation/")
+      else
+        puts("WARNING: Without Invidious companion, videos can only be played with the SABR player (quality=sabr): the DASH, medium/small qualities, downloads and the video streams of the API need it. For more information see https://docs.invidious.io/installation/")
+      end
     end
 
     # HMAC_key is mandatory
