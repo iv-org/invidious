@@ -202,10 +202,19 @@ var SABRPlayer = (function () {
   function saveCurrentPosition() {
     if (!savePositionsEnabled || !loadedVideoId || !videoElement || isActiveLive) return;
     var time = Math.floor(videoElement.currentTime);
-    if (!isFinite(time) || time < 1) return;
+    if (!isFinite(time)) return;
+    // 0 is only saved after a seek back to the start: Shaka also resets the video to
+    // 0 when it clears its source (see `recoverLive`)
+    if (time < 1 && !seekedToStart) return;
     if (loadedDuration > 0 && time > loadedDuration - 15) return;
     try {
       var positions = getPlaybackPositions();
+      if (time < 1) {
+        // Like the classic player, a video rewound to the start restarts from it
+        delete positions[loadedVideoId];
+        localStorage.setItem(PLAYBACK_POSITION_KEY, encodeURIComponent(JSON.stringify(positions)));
+        return;
+      }
       // Re-insert so the key order is least -> most recently saved, then keep the newest.
       delete positions[loadedVideoId];
       positions[loadedVideoId] = time;
@@ -488,7 +497,11 @@ var SABRPlayer = (function () {
     // A seek back to the start, which `timeupdate` alone can't tell apart from the
     // reset of the video when Shaka clears its source (see `recoverLive`)
     videoElement.addEventListener('seeked', function () {
-      if (videoElement.currentTime === 0 && hasPlayed) seekedToStart = true;
+      if (videoElement.currentTime === 0 && hasPlayed) {
+        seekedToStart = true;
+        // `timeupdate` fired before `seeked`: save the rewind now
+        saveCurrentPosition();
+      }
     });
     videoElement.addEventListener('timeupdate', enforceEndTime);
     videoElement.addEventListener('timeupdate', function () {
