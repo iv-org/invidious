@@ -53,10 +53,15 @@ module Invidious::Search::Processors
     )
   end
 
-  # Search subscriptions AND the user's playlists (used when YouTube search is disabled)
+  LOCAL_PAGE_SIZE = 20
+
+  # Search subscriptions AND the playlists created by the user (used when
+  # YouTube search is disabled). Playlists saved from YouTube are only
+  # stored as a reference (no videos), so their content isn't searched.
   def subscriptions_and_playlists(query : Query, user : Invidious::User) : Array(ChannelVideo)
     view_name = "subscriptions_#{sha256(user.email)}"
-    offset = (query.page - 1) * 20
+    offset = local_offset(query)
+    fetch = local_fetch_limit(offset)
 
     # Search subscription videos via the materialized view
     sub_results = PG_DB.query_all(<<-SQL,
@@ -68,14 +73,14 @@ module Invidious::Search::Processors
         as document
         FROM #{view_name}
       ) v_search WHERE v_search.document @@ plainto_tsquery($1)
-      ORDER BY published DESC
-      LIMIT 20 OFFSET $2;
+      ORDER BY published DESC, id
+      LIMIT $2;
       SQL
-      query.text, offset,
+      query.text, fetch,
       as: ChannelVideo
     )
 
-    # Search videos of the user's playlists (both created and saved)
+    # Search videos of the user's playlists
     playlist_results = PG_DB.query_all(<<-SQL,
       SELECT pv.id, pv.title, pv.published, pv.published AS updated,
              pv.ucid, pv.author, pv.length_seconds
@@ -83,14 +88,14 @@ module Invidious::Search::Processors
       INNER JOIN playlists p ON p.id = pv.plid
       WHERE p.author = $1
         AND (to_tsvector(pv.title) || to_tsvector(pv.author)) @@ plainto_tsquery($2)
-      ORDER BY pv.published DESC
-      LIMIT 20 OFFSET $3;
+      ORDER BY pv.published DESC, pv.id
+      LIMIT $3;
       SQL
-      user.email, query.text, offset,
+      user.email, query.text, fetch,
       as: ChannelVideo
     )
 
-    return merge_local_results(sub_results + playlist_results)
+    return merge_local_results(sub_results + playlist_results, offset)
   end
 
   # Search the videos of the channels approved by an administrator, plus the
@@ -98,17 +103,18 @@ module Invidious::Search::Processors
   # (used in restricted mode).
   def approved_channels(query : Query, channels : Array(String), user : Invidious::User?) : Array(ChannelVideo)
     return [] of ChannelVideo if channels.empty?
-    offset = (query.page - 1) * 20
+    offset = local_offset(query)
+    fetch = local_fetch_limit(offset)
 
     results = PG_DB.query_all(<<-SQL,
       SELECT id, title, published, updated, ucid, author, length_seconds
       FROM channel_videos
       WHERE ucid = ANY($1)
         AND (to_tsvector(title) || to_tsvector(author)) @@ plainto_tsquery($2)
-      ORDER BY published DESC
-      LIMIT 20 OFFSET $3;
+      ORDER BY published DESC, id
+      LIMIT $3;
       SQL
-      channels, query.text, offset,
+      channels, query.text, fetch,
       as: ChannelVideo
     )
 
@@ -121,29 +127,42 @@ module Invidious::Search::Processors
         WHERE p.author = $1
           AND pv.ucid = ANY($2)
           AND (to_tsvector(pv.title) || to_tsvector(pv.author)) @@ plainto_tsquery($3)
-        ORDER BY pv.published DESC
-        LIMIT 20 OFFSET $4;
+        ORDER BY pv.published DESC, pv.id
+        LIMIT $4;
         SQL
-        user.email, channels, query.text, offset,
+        user.email, channels, query.text, fetch,
         as: ChannelVideo
       )
     end
 
-    return merge_local_results(results)
+    return merge_local_results(results, offset)
   end
 
-  # Merge, deduplicate by video ID, sort by published date (newest first)
-  # and limit to one page (20 items).
-  def merge_local_results(videos : Array(ChannelVideo)) : Array(ChannelVideo)
+  # Deepest page of the local search (bounds the rows read per source)
+  LOCAL_MAX_PAGE = 500
+
+  # Offset of the first result of the requested page
+  def local_offset(query : Query) : Int32
+    return (query.page.clamp(1, LOCAL_MAX_PAGE) - 1) * LOCAL_PAGE_SIZE
+  end
+
+  # Every source is read from its first row: the page can only be cut once
+  # the sources are merged and deduplicated, otherwise results are skipped
+  # or repeated across pages.
+  def local_fetch_limit(offset : Int32) : Int32
+    return offset + LOCAL_PAGE_SIZE
+  end
+
+  # Merge, deduplicate by video ID, sort by published date (newest first,
+  # then by ID so that ties are stable across pages) and return the page
+  # starting at *offset*.
+  def merge_local_results(videos : Array(ChannelVideo), offset : Int32) : Array(ChannelVideo)
     seen = Set(String).new
-    combined = [] of ChannelVideo
 
-    videos.sort_by(&.published).reverse!.each do |video|
-      next if !seen.add?(video.id)
-      combined << video
-      break if combined.size >= 20
-    end
+    unique = videos
+      .sort { |a, b| {b.published, a.id} <=> {a.published, b.id} }
+      .select { |video| seen.add?(video.id) }
 
-    return combined
+    return unique[offset, LOCAL_PAGE_SIZE]? || [] of ChannelVideo
   end
 end

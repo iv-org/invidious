@@ -59,11 +59,13 @@ module Invidious::Routes::Search
       return templated "search_homepage", navbar_search: false
     end
 
+    # Restricted mode: only the approved channels are searched, locally.
     # When YouTube search is disabled, search locally within the
     # user's subscriptions and playlists instead.
-    if search_disabled
+    approval = Invidious::RestrictedMode.approval(env)
+
+    if approval || search_disabled
       user = env.get?("user").try &.as(User)
-      approval = Invidious::RestrictedMode.approval(env)
 
       if !user && !approval
         return Errors.error_template(403, "search_subscriptions_login_required")

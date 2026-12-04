@@ -31,10 +31,30 @@ private def restricted_config(yaml)
   return config
 end
 
+# Routes registered in src/invidious/routing.cr, matched the same way Kemal
+# does (radix tree keyed by "/<method><path>"), so the specs exercise the
+# real route patterns and URL parameters.
+private ROUTING_SOURCE = File.read(File.join(__DIR__, "../../src/invidious/routing.cr"))
+
+private REGISTERED_ROUTES = ROUTING_SOURCE.scan(/^\s*(get|post|put|delete|patch|options)\s+"([^"]+)"/m).map do |match|
+  {match[1].upcase, match[2]}
+end
+
+private ROUTE_TREE = begin
+  tree = Radix::Tree(String).new
+  REGISTERED_ROUTES.each { |method, path| tree.add("/#{method.downcase}#{path}", path) }
+  tree
+end
+
 private def request(path, query = "", method = "GET", body = "", json_video_id = nil)
+  lookup = ROUTE_TREE.find("/#{method.downcase}#{path}")
+  raise "No route registered for #{method} #{path}" if !lookup.found?
+
   RM::RequestView.new(
     method: method,
+    route: lookup.payload,
     path: path,
+    params: lookup.params,
     query: URI::Params.parse(query),
     body: URI::Params.parse(body),
     json_video_id: json_video_id,
@@ -78,43 +98,25 @@ Spectator.describe Invidious::RestrictedMode do
       expect(RM.active?(restricted_config(""))).to eq(false)
     end
 
-    it "is active when popular, trending and search are all disabled" do
+    it "requires an explicit opt-in" do
       config = restricted_config <<-YAML
-        pages_enabled:
-          popular: false
-          trending: false
-          search: false
+        restricted_mode:
+          enabled: true
         YAML
 
       expect(RM.active?(config)).to eq(true)
     end
 
-    it "is inactive when only some pages are disabled" do
+    it "is not enabled by disabling pages" do
       config = restricted_config <<-YAML
         pages_enabled:
           popular: false
           trending: false
-          search: true
-        YAML
-      expect(RM.active?(config)).to eq(false)
-
-      config = restricted_config <<-YAML
-        pages_enabled:
-          popular: true
           search: false
         YAML
       expect(RM.active?(config)).to eq(false)
-    end
 
-    it "is not enabled by the legacy popular_enabled alone" do
       expect(RM.active?(restricted_config("popular_enabled: false"))).to eq(false)
-    end
-
-    it "honors the legacy popular_enabled when pages_enabled is absent" do
-      # pages_enabled absent: trending defaults to false, search to true
-      config = restricted_config("popular_enabled: false")
-      expect(config.page_enabled?("popular")).to eq(false)
-      expect(config.page_enabled?("search")).to eq(true)
     end
 
     it "only exempts configured administrators" do
@@ -123,6 +125,91 @@ Spectator.describe Invidious::RestrictedMode do
       expect(RM.admin?(make_user("parent"), config)).to eq(true)
       expect(RM.admin?(make_user("child"), config)).to eq(false)
       expect(RM.admin?(nil, config)).to eq(false)
+    end
+  end
+
+  context "approved channels" do
+    it "combines the configured allowlist and the administrators' subscriptions" do
+      config = restricted_config <<-YAML
+        restricted_mode:
+          enabled: true
+          allowed_channels: ["#{APPROVED_UCID}"]
+        YAML
+
+      channels = RM.approved_channels(config, ["UCadminsubscriptionsubsc"])
+      expect(channels).to eq(Set{APPROVED_UCID, "UCadminsubscriptionsubsc"})
+    end
+
+    it "can be limited to the configured allowlist" do
+      config = restricted_config <<-YAML
+        restricted_mode:
+          enabled: true
+          admin_subscriptions: false
+          allowed_channels: ["#{APPROVED_UCID}"]
+        YAML
+
+      expect(RM.approved_channels(config, ["UCadminsubscriptionsubsc"])).to eq(Set{APPROVED_UCID})
+      expect(RM.use_admin_subscriptions?(config)).to eq(false)
+    end
+
+    it "is empty (nothing can be watched) without any source" do
+      config = restricted_config("restricted_mode:\n  enabled: true\n")
+      expect(RM.approved_channels(config, [] of String)).to be_empty
+    end
+  end
+
+  context "routing" do
+    it "has an explicit decision for every registered route" do
+      expect(REGISTERED_ROUTES.size).to be > 100
+
+      REGISTERED_ROUTES.each do |method, route|
+        req = RM::RequestView.new(method: method, route: route, path: route)
+        expect(RM.classify(req)).not_to be_nil, "#{method} #{route} has no restricted mode policy"
+      end
+    end
+
+    it "fails closed on routes without a policy" do
+      req = RM::RequestView.new(method: "GET", route: "/api/v1/new_endpoint/:id", path: "/api/v1/new_endpoint/x")
+      expect(RM.classify(req)).to be_nil
+      expect(RM.allowed?(RM.classify(req), approval) { |id| resolve(id) }).to eq(false)
+    end
+
+    it "treats HEAD like GET" do
+      req = RM::RequestView.new(method: "HEAD", route: "/watch", path: "/watch", query: URI::Params.parse("v=#{OTHER_VIDEO}"))
+      expect(RM.allowed?(RM.classify(req), approval) { |id| resolve(id) }).to eq(false)
+    end
+
+    it "refuses YouTube catalog surfaces even when the pages are enabled" do
+      {
+        request("/feed/popular"), request("/feed/trending"),
+        request("/api/v1/popular"), request("/api/v1/trending"),
+        request("/api/v1/search", "q=a"), request("/api/v1/search/suggestions", "q=a"),
+        request("/api/v1/hashtag/abc"), request("/hashtag/abc"),
+        request("/api/v1/resolveurl", "url=https://youtube.com/@x"),
+        request("/redirect", "referer=/watch"),
+      }.each do |req|
+        expect(allowed?(req)).to eq(false), "#{req.method} #{req.path}"
+      end
+    end
+
+    it "only forwards known Invidious companion endpoints" do
+      expect(allowed?(request("/companion/youtubei/v1/player", method: "POST", body: ""))).to eq(false)
+      expect(allowed?(request("/companion/api/v1/videos/#{APPROVED_VIDEO}"))).to eq(false)
+      expect(allowed?(request("/companion/something/else"))).to eq(false)
+
+      expect(allowed?(request("/companion/videoplayback", "expire=1&id=o-abc"))).to eq(true)
+      expect(allowed?(request("/companion/latest_version", method: "OPTIONS"))).to eq(true)
+    end
+
+    it "passes media proxies through (documented limitation)" do
+      {
+        request("/videoplayback", "expire=1&id=o-abc"),
+        request("/vi/#{OTHER_VIDEO}/hqdefault.jpg"),
+        request("/api/manifest/hls_variant/abc"),
+        request("/api/manifest/dash/id/videoplayback", "expire=1"),
+      }.each do |req|
+        expect(RM.classify(req)).to eq([] of RM::Target), req.path
+      end
     end
   end
 
@@ -165,6 +252,13 @@ Spectator.describe Invidious::RestrictedMode do
       expect(allowed?(request("/watch", "v=../../etc"))).to eq(false)
     end
 
+    it "checks the video of the short URL redirects" do
+      {"watch", "shorts", "live", "w", "v", "e"}.each do |prefix|
+        expect(allowed?(request("/#{prefix}/#{OTHER_VIDEO}"))).to eq(false)
+        expect(allowed?(request("/#{prefix}/#{APPROVED_VIDEO}"))).to eq(true)
+      end
+    end
+
     it "does not trust client supplied channel IDs" do
       req = request("/watch", "v=#{OTHER_VIDEO}&ucid=#{APPROVED_UCID}&channel_id=#{APPROVED_UCID}")
       expect(allowed?(req)).to eq(false)
@@ -202,8 +296,8 @@ Spectator.describe Invidious::RestrictedMode do
 
     it "leaves unrelated pages alone" do
       {"/", "/preferences", "/login", "/feed/subscriptions", "/feed/history",
-       "/search", "/watch/#{OTHER_VIDEO}", "/c/SomeBrand", "/vi/#{OTHER_VIDEO}/hqdefault.jpg"}.each do |path|
-        expect(RM.classify(request(path))).to be_empty
+       "/search", "/c/SomeBrand", "/vi/#{OTHER_VIDEO}/hqdefault.jpg", "/feeds/videos.xml"}.each do |path|
+        expect(RM.classify(request(path))).to eq([] of RM::Target), path
       end
     end
   end

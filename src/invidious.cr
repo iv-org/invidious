@@ -206,10 +206,16 @@ if CONFIG.page_enabled?("popular")
 end
 
 if Invidious::RestrictedMode.active?
-  puts "Restricted mode: popular, trending and search are disabled. Only channels " \
-       "subscribed to by the administrators (#{CONFIG.admins.size} configured) can be " \
-       "browsed, searched and watched by other users."
-  puts "Restricted mode: WARNING: no administrator configured, nothing can be watched." if CONFIG.admins.empty?
+  sources = ["#{CONFIG.restricted_mode.allowed_channels.size} channel(s) in restricted_mode.allowed_channels"]
+  if Invidious::RestrictedMode.use_admin_subscriptions?
+    sources << "the subscriptions of the #{CONFIG.admins.size} account(s) listed in admins"
+  end
+  puts "Restricted mode: enabled. Users that are not listed in admins can only browse, " \
+       "search and watch the approved channels: #{sources.join(" and ")}."
+  if CONFIG.restricted_mode.allowed_channels.empty? &&
+     (!Invidious::RestrictedMode.use_admin_subscriptions? || CONFIG.admins.empty?)
+    puts "Restricted mode: WARNING: no channel can be approved, nothing can be watched."
+  end
   STDOUT.flush
 end
 

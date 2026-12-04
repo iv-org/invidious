@@ -10,8 +10,8 @@ module Invidious::Routes::Misc
     default_home = "Popular" if !user && {"Subscriptions", "Playlists"}.includes?(default_home)
 
     # Don't redirect to a page that has been disabled by the administrator
-    if (default_home == "Popular" && !CONFIG.page_enabled?("popular")) ||
-       (default_home == "Trending" && !CONFIG.page_enabled?("trending"))
+    if (default_home == "Popular" && !Invidious::RestrictedMode.page_available?(env, "popular")) ||
+       (default_home == "Trending" && !Invidious::RestrictedMode.page_available?(env, "trending"))
       default_home = user ? "Subscriptions" : ""
     end
 

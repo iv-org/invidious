@@ -81,17 +81,35 @@ struct HTTPProxyConfig
 end
 
 # Structure used for global per-page feature toggles
-record PagesEnabled,
-  trending : Bool = false,
-  popular : Bool = true,
-  search : Bool = true do
+struct PagesEnabled
   include YAML::Serializable
+
+  KEYS = {"trending", "popular", "search"}
+
+  getter trending : Bool = false
+
+  # Presence is tracked so that the deprecated `popular_enabled` option is
+  # only overridden by an explicit `popular` key.
+  @[YAML::Field(presence: true)]
+  getter popular : Bool = true
+
+  @[YAML::Field(ignore: true)]
+  getter? popular_present : Bool = false
+
+  getter search : Bool = true
+
+  def initialize(@trending : Bool = false, @popular : Bool = true, @search : Bool = true, @popular_present : Bool = true)
+  end
+
+  def copy_with(*, popular : Bool) : PagesEnabled
+    PagesEnabled.new(trending: @trending, popular: popular, search: @search, popular_present: @popular_present)
+  end
 
   def [](key : String) : Bool
     fetch(key) { raise KeyError.new("Unknown page '#{key}'") }
   end
 
-  def []?(key : String) : Bool
+  def []?(key : String) : Bool?
     fetch(key) { nil }
   end
 
@@ -102,6 +120,29 @@ record PagesEnabled,
     when "search"   then @search
     else                 yield
     end
+  end
+end
+
+# Restricted ("family") mode configuration. See `Invidious::RestrictedMode`
+# and config/config.example.yml.
+struct RestrictedModeConfig
+  include YAML::Serializable
+
+  # Explicit opt-in. Disabling pages never enables restricted mode.
+  property enabled : Bool = false
+
+  # Channel IDs approved by the administrator in the configuration file.
+  property allowed_channels : Array(String) = [] of String
+
+  # Also approve the channels the `admins` accounts are subscribed to.
+  property admin_subscriptions : Bool = true
+
+  # Operator confirmation that every Invidious companion reachable directly
+  # by browsers (i.e. not through the /companion built-in proxy) runs with
+  # request verification enabled. Invidious can not check this itself.
+  property companion_verify_requests : Bool = false
+
+  def initialize
   end
 end
 
@@ -267,9 +308,38 @@ class Config
     end
   end
 
-  # Centralized page toggle with legacy fallback for `popular_enabled`
+  # Restricted ("family") mode, see `Invidious::RestrictedMode`
+  property restricted_mode : RestrictedModeConfig = RestrictedModeConfig.new
+
+  # Centralized page toggle. The deprecated `popular_enabled` is folded into
+  # `pages_enabled` by `#process_deprecation`.
   def page_enabled?(page : String) : Bool
     return @pages_enabled[page]
+  end
+
+  CHANNEL_ID_REGEX = /\AUC[a-zA-Z0-9_-]{22}\z/
+
+  # Returns the restricted mode configuration problems that must prevent
+  # Invidious from starting (empty when restricted mode is disabled).
+  def restricted_mode_errors : Array(String)
+    errors = [] of String
+    return errors if !@restricted_mode.enabled
+
+    @restricted_mode.allowed_channels.each do |ucid|
+      if !CHANNEL_ID_REGEX.matches?(ucid)
+        errors << "restricted_mode.allowed_channels: '#{ucid}' is not a channel ID (expected UC followed by 22 characters)"
+      end
+    end
+
+    direct = @invidious_companion.reject(&.builtin_proxy)
+    if !direct.empty? && !@restricted_mode.companion_verify_requests
+      errors << "restricted_mode: browsers reach Invidious companion directly (#{direct.map(&.public_url.to_s).join(", ")}), " \
+                "so Invidious can't check those requests. Either use the built-in proxy (leave public_url unset), or " \
+                "enable request verification in companion (SERVER_VERIFY_REQUESTS=true) and set " \
+                "restricted_mode.companion_verify_requests: true"
+    end
+
+    return errors
   end
 
   def self.load
@@ -377,6 +447,11 @@ class Config
 
     config.process_deprecation
 
+    config.restricted_mode_errors.each do |error|
+      puts "Config: #{error}"
+    end
+    exit(1) if !config.restricted_mode_errors.empty?
+
     # Build database_url from db.* if it's not set directly
     if config.database_url.to_s.empty?
       if db = config.db
@@ -453,8 +528,8 @@ class Config
       log_io.puts "If both are set `pages_enabled` will take precedence over `popular_enabled`"
       log_io.flush
 
-      # Only use popular_enabled value when pages_enabled is unset
-      if !self.pages_enabled_present
+      # Only use popular_enabled value when pages_enabled doesn't set popular
+      if !self.pages_enabled_present || !self.pages_enabled.popular_present?
         self.pages_enabled = self.pages_enabled.copy_with(popular: self.popular_enabled)
       end
     end

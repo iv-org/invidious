@@ -257,8 +257,9 @@ module Invidious::Routes::Playlists
     begin
       query = Invidious::Search::Query.new(env.params.query, :playlist, region)
 
-      # This page searches YouTube: honor the search page toggle
-      if CONFIG.page_enabled?("search")
+      # This page searches YouTube: honor the search page toggle and
+      # restricted mode
+      if CONFIG.page_enabled?("search") && Invidious::RestrictedMode.approval(env).nil?
         items = query.process.select(SearchVideo).map(&.as(SearchVideo))
       else
         items = [] of SearchVideo

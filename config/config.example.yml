@@ -326,72 +326,102 @@ https_only: false
 ##  - trending: the "Trending" feed (/feed/trending, /api/v1/trending)
 ##  - search: YouTube search (/api/v1/search, suggestions, hashtags,
 ##    and the YouTube results of /search and /add_playlist_items).
-##    When disabled, /search only searches the subscriptions and
-##    playlists of the logged in user.
+##    When disabled, /search only searches the subscriptions and the
+##    playlists created by the logged in user (playlists saved from
+##    YouTube are not searched).
 ##
 ## Accepted values: true, false (for each key)
 ## Default: trending: false, popular: true, search: true
 ##
+## Note: trending is disabled by default (it used to be always enabled).
+## Set `trending: true` to keep it.
+##
 ## The deprecated `popular_enabled` option is still honored when
-## `pages_enabled` is not set. If both are set, `pages_enabled` takes
-## precedence (a deprecation warning is printed on startup).
+## `pages_enabled` doesn't set `popular`. If both are set, `pages_enabled`
+## takes precedence (a deprecation warning is printed on startup).
 ##
-## Restricted ("family") mode
-## --------------------------
-##
-## When popular, trending AND search are all disabled, the instance runs
-## in restricted mode: every user that is not listed in `admins` (this
-## includes anonymous visitors and API clients) can only browse, search
-## and watch the channels approved by an administrator.
-##
-## The approved channels are the subscriptions of the `admins` accounts.
-## To curate them, log in with an administrator account and subscribe to
-## (or unsubscribe from) channels with the usual subscribe button, the
-## subscription manager or the subscriptions import of that account.
-## Administrators are not restricted, so they can review a channel
-## before approving it. Other accounts (e.g. a child's account) can not
-## change the approved set:
-##
-##  - videos (watch, embed, API, captions, comments, DASH manifest,
-##    /latest_version, downloads, companion stream URLs) and channels
-##    (pages, API, RSS, posts) that are not approved are refused (403),
-##  - recommendations, subscription feeds, notifications, playlists
-##    created on this instance and the local search only list approved
-##    channels,
-##  - YouTube playlists, mixes, channel playlist/podcast/release/course/
-##    show/channel tabs, the notification stream and data imports are
-##    refused,
-##  - subscribing is limited to approved channels.
-##
-## Recommended setup: create the administrator account(s) first, list
-## them in `admins`, then disable the three pages below. While
-## restricted mode is active, registering an account named after an
-## administrator is refused. Consider `registration_enabled: false` and
-## create the children's accounts yourself.
-##
-## Limits: thumbnails and other images (/vi/, /ggpht/, /sb/, ...) and
-## already signed stream URLs (/videoplayback, HLS manifests) are
-## passed through without checks; they can only be obtained from the
-## checked endpoints above. When Invidious companion is used, enable its
-## `verify_requests` option (SERVER_VERIFY_REQUESTS=true) so that it only
-## serves videos for which Invidious signed a `check` parameter, which
-## Invidious only does on the checked pages. Restricted mode is an
-## application level control, not a network filter.
-##
-## Example (restricted mode):
-##
-##   admins: ["parent"]
-##   registration_enabled: false
-##   pages_enabled:
-##     popular: false
-##     trending: false
-##     search: false
+## Disabling pages does NOT enable restricted mode (see `restricted_mode`).
 ##
 #pages_enabled:
 #  trending: false
 #  popular: true
 #  search: true
+
 ##
+## Restricted ("family") mode.
+##
+## Explicit opt-in. When enabled, every user that is not listed in
+## `admins` (this includes anonymous visitors and API clients) can only
+## browse, search and watch the approved channels:
+##
+##  - the channel IDs listed in `allowed_channels`, and
+##  - unless `admin_subscriptions` is false, the channels the `admins`
+##    accounts are subscribed to (log in with an administrator account and
+##    use the usual subscribe button, subscription manager or import).
+##
+## Administrators are not restricted. Other accounts (e.g. a child's
+## account) can not change the approved set.
+##
+## While enabled, for restricted users:
+##
+##  - every route has an explicit policy; requests to a route without one
+##    are refused (403),
+##  - videos (watch, embed, API, captions, comments, DASH manifest,
+##    /latest_version, downloads, companion endpoints reached through the
+##    built-in /companion proxy) and channels (pages, API, RSS, posts) that
+##    are not approved are refused (403); a video whose channel can't be
+##    determined is refused,
+##  - popular, trending, YouTube search, search suggestions, hashtags,
+##    YouTube playlists, mixes, channel playlist/podcast/release/course/
+##    show/channel tabs, URL resolution, the cross-instance redirect, the
+##    notification stream and data imports are refused, even when the
+##    corresponding pages are enabled,
+##  - /search only searches the approved channels (locally); recommendations,
+##    subscription feeds, notifications and playlists created on this
+##    instance only list approved channels,
+##  - subscribing and adding videos to playlists is limited to approved
+##    channels, and registering an account named after an administrator is
+##    refused.
+##
+## Limits (restricted mode is an application level control, not a network
+## filter):
+##
+##  - it does not block access to YouTube or to other instances,
+##  - media proxies that are not tied to a video ID are passed through:
+##    thumbnails and images (/vi/, /ggpht/, /sb/, ...), and already signed
+##    stream URLs (/videoplayback, /companion/videoplayback, HLS manifests),
+##  - when browsers reach Invidious companion directly (`public_url` set,
+##    i.e. not the built-in proxy), Invidious never sees those requests.
+##    Invidious refuses to start in that case unless
+##    `companion_verify_requests` is true. Only set it once companion runs
+##    with request verification enabled (SERVER_VERIFY_REQUESTS=true; it is
+##    disabled by default in companion), so that companion only serves the
+##    videos Invidious signed a `check` parameter for on the pages it
+##    allowed. Invidious can't verify this setting,
+##  - companion must not be reachable by users other than through
+##    Invidious (or with request verification enabled).
+##
+## Accepted values:
+##   enabled: true, false (default: false)
+##   allowed_channels: list of channel IDs (UC + 22 characters)
+##   admin_subscriptions: true, false (default: true)
+##   companion_verify_requests: true, false (default: false)
+##
+## Invalid channel IDs prevent Invidious from starting.
+##
+## Example:
+##
+##   admins: ["parent"]
+##   registration_enabled: false
+##   restricted_mode:
+##     enabled: true
+##     allowed_channels: ["UC4QobU6STFB0P71PMvOGN5A"]
+##
+#restricted_mode:
+#  enabled: false
+#  allowed_channels: []
+#  admin_subscriptions: true
+#  companion_verify_requests: false
 
 ##
 ## Enable/Disable statstics (available at /api/v1/stats).
@@ -454,7 +484,7 @@ https_only: false
 ## in addition to the usual user preferences.
 ##
 ## Server-wide settings:
-##   - popular_enabled
+##   - pages_enabled (popular, trending, search)
 ##   - captcha_enabled
 ##   - login_enabled
 ##   - registration_enabled

@@ -186,8 +186,8 @@
                 # Build feed options based on enabled pages.
                 # The empty string represents the search page (or "none").
                 feed_options = [""] of String
-                feed_options << "Popular" if CONFIG.page_enabled?("popular")
-                feed_options << "Trending" if CONFIG.page_enabled?("trending")
+                feed_options << "Popular" if Invidious::RestrictedMode.page_available?(env, "popular")
+                feed_options << "Trending" if Invidious::RestrictedMode.page_available?(env, "trending")
                 if env.get?("user")
                     feed_options << "Subscriptions"
                     feed_options << "Playlists"

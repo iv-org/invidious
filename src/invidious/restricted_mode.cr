@@ -1,19 +1,26 @@
 # Restricted ("family") mode.
 #
-# Restricted mode is active when the administrator disables every catalog
-# page, i.e. `pages_enabled` has `popular`, `trending` and `search` all set
-# to `false` (see `config/config.example.yml`).
+# Restricted mode is an explicit opt-in (`restricted_mode.enabled: true`,
+# see `config/config.example.yml`). Disabling pages with `pages_enabled`
+# never enables it.
 #
 # While it is active, every requester that is not an instance administrator
 # (anonymous visitors, API clients and ordinary accounts such as a child's
 # account) can only browse, search and watch channels that have been
-# approved by an administrator. The approved set is the union of the
-# subscriptions of the accounts listed in `admins`, and is always computed
-# server side: nothing a non-administrator sends can widen it.
+# approved by an administrator. The approved set is the configured
+# `restricted_mode.allowed_channels`, plus (unless
+# `restricted_mode.admin_subscriptions` is false) the subscriptions of the
+# accounts listed in `admins`. It is always computed server side: nothing a
+# non-administrator sends can widen it.
 #
-# Surfaces whose content can not be tied to an approved channel (YouTube
-# playlists, mixes, channel playlist/related-channel listings, notification
-# streams, imports, ...) are refused instead.
+# Every route has an explicit policy (see `.classify`), keyed on the route
+# pattern Kemal matched. Routes without a policy are refused, so a route
+# added later is closed until someone decides how it should be checked.
+#
+# Restricted mode is an application level control. It does not filter the
+# network: it can't prevent access to YouTube or to other instances, and
+# media proxies that only accept already signed URLs (/videoplayback, HLS
+# manifests, thumbnails, ...) are not tied to a video ID and pass through.
 module Invidious::RestrictedMode
   extend self
 
@@ -37,9 +44,15 @@ module Invidious::RestrictedMode
 
   # Minimal, framework independent view of an HTTP request, so the
   # classification logic can be unit tested.
+  #
+  # *method* and *route* are the HTTP method and the pattern of the route
+  # matched by Kemal (e.g. `GET`, `/channel/:ucid/:tab`), *params* the URL
+  # parameters extracted from the path.
   record RequestView,
     method : String,
+    route : String,
     path : String,
+    params : Hash(String, String) = {} of String => String,
     query : URI::Params = URI::Params.new,
     body : URI::Params = URI::Params.new,
     json_video_id : String? = nil
@@ -58,9 +71,19 @@ module Invidious::RestrictedMode
   end
 
   def active?(config : Config = CONFIG) : Bool
-    return !config.page_enabled?("popular") &&
-      !config.page_enabled?("trending") &&
-      !config.page_enabled?("search")
+    return config.restricted_mode.enabled
+  end
+
+  def use_admin_subscriptions?(config : Config = CONFIG) : Bool
+    return config.restricted_mode.admin_subscriptions
+  end
+
+  # Approved channels: the configured allowlist plus, when enabled, the
+  # given subscriptions of the administrators.
+  def approved_channels(config : Config, admin_subscriptions : Array(String)) : Set(String)
+    channels = config.restricted_mode.allowed_channels.to_set
+    channels.concat(admin_subscriptions) if use_admin_subscriptions?(config)
+    return channels
   end
 
   def admin?(user : Invidious::User?, config : Config = CONFIG) : Bool
@@ -68,88 +91,161 @@ module Invidious::RestrictedMode
     return config.admins.includes?(user.email)
   end
 
-  # Returns the list of things that must be approved for the request to be
-  # served. An empty list means that the request is not restricted (it is
-  # either harmless or its output is filtered by the route handler).
-  def classify(req : RequestView) : Array(Target)
-    targets = [] of Target
-    path = req.path
-    query = req.query
-    segments = path.split('/', remove_empty: true)
+  # Routes that are allowed as-is: they don't return YouTube content, only
+  # return the requester's own data, only redirect to a route that is
+  # checked, or their output is filtered by the route handler.
+  ALLOWED_ROUTES = Set{
+    "GET /", "GET /privacy", "GET /licenses",
+    "GET /login", "POST /login", "POST /signout",
+    "GET /preferences", "POST /preferences", "GET /toggle_theme", "GET /data_control",
+    "GET /change_password", "POST /change_password",
+    "GET /delete_account", "POST /delete_account",
+    "GET /clear_watch_history", "POST /clear_watch_history",
+    "GET /authorize_token", "POST /authorize_token",
+    "GET /token_manager", "POST /token_ajax",
+    "GET /subscription_manager", "GET /modify_notifications",
+    "GET /create_playlist", "POST /create_playlist",
+    "GET /delete_playlist", "POST /delete_playlist",
+    "GET /edit_playlist", "POST /edit_playlist",
+    # Filtered: no YouTube search for restricted requesters
+    "GET /add_playlist_items",
+    "GET /view_all_playlists", "GET /feed/playlists",
+    # Filtered by the route handlers
+    "GET /feed/subscriptions", "GET /feed/private",
+    "GET /feed/history", "POST /watch_ajax",
+    # PubSubHubbub callbacks (signed, used to update subscriptions)
+    "GET /feed/webhook/:token", "POST /feed/webhook/:token",
+    # Redirect to /feed/channel/:ucid or /feed/playlist/:plid
+    "GET /feeds/videos.xml",
+    # Local search of the approved channels (see Routes::Search)
+    "GET /opensearch.xml", "GET /search", "POST /search", "GET /results",
+    # Resolve a name to a channel or video and redirect to the checked route
+    "GET /channel/:ucid/live", "GET /user/:user/live", "GET /c/:user/live",
+    "GET /channel/:ucid/*", "GET /clip/:clip",
+    "GET /c/:user", "GET /c/:user/:tab", "GET /user/:user", "GET /user/:user/:tab",
+    "GET /:user/:tab", "GET /@:user", "GET /@:user/:tab",
+    "GET /attribution_link", "GET /attribution_link/:tab",
+    "GET /profile", "GET /profile/*",
+    # Media proxies of URLs that are already signed (see the module docs)
+    "GET /videoplayback", "GET /videoplayback/*",
+    "OPTIONS /videoplayback", "OPTIONS /videoplayback/*",
+    "GET /api/manifest/dash/id/videoplayback", "GET /api/manifest/dash/id/videoplayback/*",
+    "OPTIONS /api/manifest/dash/id/videoplayback", "OPTIONS /api/manifest/dash/id/videoplayback/*",
+    "GET /api/manifest/hls_playlist/*", "GET /api/manifest/hls_variant/*",
+    "GET /ggpht/:id", "GET /ggpht/ytc/:id",
+    "GET /sb/:authority/:id/:storyboard/:index", "OPTIONS /sb/:authority/:id/:storyboard/:index",
+    "GET /s_p/:id/:name", "GET /yts/img/:name", "GET /vi/:id/:name",
+    "GET /pl_c/:id/:name", "GET /tvfilm_banner/:id/:name",
+    # API: the requester's own data, or filtered by the route handlers
+    "GET /api/v1/stats",
+    "GET /api/v1/auth/preferences", "POST /api/v1/auth/preferences",
+    "GET /api/v1/auth/export/invidious",
+    "GET /api/v1/auth/history", "POST /api/v1/auth/history/:id",
+    "DELETE /api/v1/auth/history/:id", "DELETE /api/v1/auth/history",
+    "GET /api/v1/auth/feed",
+    "GET /api/v1/auth/subscriptions", "DELETE /api/v1/auth/subscriptions/:ucid",
+    "GET /api/v1/auth/playlists", "POST /api/v1/auth/playlists",
+    "PATCH /api/v1/auth/playlists/:plid", "DELETE /api/v1/auth/playlists/:plid",
+    "DELETE /api/v1/auth/playlists/:plid/videos/:index",
+    "GET /api/v1/auth/tokens", "POST /api/v1/auth/tokens/register", "POST /api/v1/auth/tokens/unregister",
+  }
 
-    case path
-    when "/watch"
+  # Routes that are always refused: their content can't be tied to an
+  # approved channel, they search or list YouTube's catalog, they import
+  # data, or they lead to another instance.
+  DENIED_ROUTES = Set{
+    "GET /feed/popular", "GET /feed/trending",
+    "GET /api/v1/popular", "GET /api/v1/trending",
+    "GET /api/v1/search", "GET /api/v1/search/suggestions",
+    "GET /api/v1/hashtag/:hashtag", "GET /hashtag/:hashtag",
+    "GET /api/v1/resolveurl", "GET /redirect",
+    "GET /show/:id", "GET /mix", "GET /api/v1/mixes/:rdid", "GET /watch_videos",
+    "GET /subscribe_playlist",
+    "GET /api/v1/auth/notifications", "POST /api/v1/auth/notifications",
+    "POST /api/v1/auth/import/invidious", "POST /data_control",
+  }
+
+  # Returns the list of things that must be approved for the request to be
+  # served. An empty list means that the request is allowed as-is, and nil
+  # that the route has no policy (the request must be refused).
+  def classify(req : RequestView) : Array(Target)?
+    method = req.method == "HEAD" ? "GET" : req.method
+    key = "#{method} #{req.route}"
+    params = req.params
+    query = req.query
+
+    return [] of Target if ALLOWED_ROUTES.includes?(key)
+    return [Target.new(Kind::Deny)] if DENIED_ROUTES.includes?(key)
+
+    targets = [] of Target
+
+    case key
+    when "GET /watch"
       if id = query["v"]?
         targets << Target.new(Kind::Video, id)
       end
       add_playlist(targets, query["list"]?)
-    when "/embed", "/embed/"
+    when "GET /watch/:id", "GET /live/:id", "GET /shorts/:id",
+         "GET /w/:id", "GET /v/:id", "GET /e/:id"
+      targets << Target.new(Kind::Video, params["id"]? || "")
+    when "GET /embed/"
+      if id = query["v"]?
+        targets << Target.new(Kind::Video, id)
+      end
       add_playlist(targets, query["list"]?)
-    when .starts_with?("/embed/")
-      id = segments[1]? || ""
+    when "GET /embed/:id"
+      id = params["id"]? || ""
       targets << Target.new(Kind::Video, id) if id != "videoseries"
       add_playlist(targets, query["list"]?)
       query["playlist"]?.try &.split(',').each do |video_id|
         targets << Target.new(Kind::Video, video_id)
       end
-    when "/latest_version"
+    when "GET /latest_version"
       targets << Target.new(Kind::Video, query["id"]? || "")
-    when "/download"
+    when "POST /download"
       targets << Target.new(Kind::Video, req.body["id"]? || "")
-    when .starts_with?("/companion/")
-      classify_companion(targets, segments[1..], query, req.body)
-    when .starts_with?("/api/manifest/dash/id/")
-      id = segments[4]? || ""
-      targets << Target.new(Kind::Video, id) if id != "videoplayback"
-    when .starts_with?("/channel/")
-      classify_channel(targets, segments[1]?, segments[2]?)
-    when .starts_with?("/api/v1/channels/")
-      if segments[3]? == "comments" && segments.size == 5
-        # /api/v1/channels/comments/:ucid
-        targets << Target.new(Kind::Channel, segments[4])
+    when "GET /api/manifest/dash/id/:id"
+      targets << Target.new(Kind::Video, params["id"]? || "")
+    when "GET /api/v1/videos/:id", "GET /api/v1/storyboards/:id", "GET /api/v1/captions/:id",
+         "GET /api/v1/annotations/:id", "GET /api/v1/comments/:id", "GET /api/v1/clips/:id",
+         "GET /api/v1/transcripts/:id"
+      targets << Target.new(Kind::Video, params["id"]? || "")
+    when "GET /companion/*", "POST /companion/*", "OPTIONS /companion/*"
+      classify_companion(targets, method, req.path, query, req.body)
+    when "GET /channel/:ucid", "GET /channel/:ucid/home", "GET /channel/:ucid/videos",
+         "GET /channel/:ucid/shorts", "GET /channel/:ucid/streams", "GET /channel/:ucid/community",
+         "GET /channel/:ucid/posts", "GET /channel/:ucid/about",
+         "GET /channel/:ucid/podcasts", "GET /channel/:ucid/releases", "GET /channel/:ucid/courses",
+         "GET /channel/:ucid/shows", "GET /channel/:ucid/playlists", "GET /channel/:ucid/channels"
+      classify_channel(targets, params["ucid"]?, req.route.split('/')[3]?)
+    when .starts_with?("GET /api/v1/channels/:ucid")
+      if req.route == "/api/v1/channels/:ucid/comments" || req.route == "/api/v1/channels/:ucid"
+        classify_channel(targets, params["ucid"]?, nil)
       else
-        classify_channel(targets, segments[3]?, segments[4]?)
+        classify_channel(targets, params["ucid"]?, req.route.split('/')[5]?)
       end
-    when .starts_with?("/feed/channel/")
-      targets << Target.new(Kind::Channel, segments[2]? || "")
-    when .starts_with?("/post/"), .starts_with?("/api/v1/post/")
+    when "GET /api/v1/channels/comments/:ucid", "GET /feed/channel/:ucid"
+      targets << Target.new(Kind::Channel, params["ucid"]? || "")
+    when "GET /post/:id", "GET /api/v1/post/:id", "GET /api/v1/post/:id/comments"
       targets << Target.new(Kind::Channel, query["ucid"]? || "")
-    when "/playlist"
+    when "GET /playlist"
       add_playlist(targets, query["list"]? || "")
-    when .starts_with?("/feed/playlist/")
-      add_playlist(targets, segments[2]? || "")
-    when .starts_with?("/api/v1/playlists/")
-      add_playlist(targets, segments[3]? || "")
-    when .starts_with?("/api/v1/auth/playlists/")
-      # /api/v1/auth/playlists/:plid[/videos]
-      if req.method == "GET" && segments.size == 5
-        add_playlist(targets, segments[4])
-      elsif req.method == "POST" && segments[5]? == "videos"
-        targets << Target.new(Kind::Video, req.json_video_id || "")
-      end
-    when "/playlist_ajax"
+    when "GET /feed/playlist/:plid", "GET /api/v1/playlists/:plid", "GET /api/v1/auth/playlists/:plid"
+      add_playlist(targets, params["plid"]? || "")
+    when "POST /api/v1/auth/playlists/:plid/videos"
+      targets << Target.new(Kind::Video, req.json_video_id || "")
+    when "POST /playlist_ajax"
       if query["action"]? == "add_video"
         targets << Target.new(Kind::Video, query["video_id"]? || "")
       end
-    when "/subscription_ajax"
+    when "POST /subscription_ajax"
       if query["action"]? == "create_subscription_to_channel"
         targets << Target.new(Kind::Channel, query["c"]? || "")
       end
-    when .starts_with?("/api/v1/auth/subscriptions/")
-      if req.method == "POST"
-        targets << Target.new(Kind::Channel, segments[4]? || "")
-      end
-    when .starts_with?("/show/"), "/mix", .starts_with?("/api/v1/mixes/"),
-         "/watch_videos", "/subscribe_playlist", "/api/v1/auth/notifications",
-         "/api/v1/auth/import/invidious"
-      targets << Target.new(Kind::Deny)
-    when "/data_control"
-      # Imports (subscriptions, playlists, watch history)
-      targets << Target.new(Kind::Deny) if req.method == "POST"
+    when "POST /api/v1/auth/subscriptions/:ucid"
+      targets << Target.new(Kind::Channel, params["ucid"]? || "")
     else
-      if segments[0]? == "api" && segments[1]? == "v1" && VIDEO_API_ENDPOINTS.includes?(segments[2]?)
-        targets << Target.new(Kind::Video, segments[3]? || "")
-      end
+      return nil
     end
 
     return targets
@@ -168,25 +264,40 @@ module Invidious::RestrictedMode
     end
   end
 
-  # Invidious companion endpoints that mint stream URLs or serve captions
-  # for a given video ID. Its `/videoplayback` only accepts URLs minted by
-  # those endpoints.
-  private def classify_companion(targets : Array(Target), segments : Array(String), query : URI::Params, body : URI::Params)
-    case segments.join('/')
-    when "latest_version"
+  # Invidious companion endpoints (built-in proxy). The ones that mint
+  # stream URLs or serve captions for a video ID are checked, its
+  # /videoplayback and CORS preflights are passed through, and any other
+  # endpoint is refused.
+  private def classify_companion(targets : Array(Target), method : String, path : String, query : URI::Params, body : URI::Params)
+    return if method == "OPTIONS"
+
+    segments = path.split('/', remove_empty: true)[1..]? || [] of String
+    sub_path = segments.join('/')
+
+    case {method, sub_path}
+    when {"GET", "latest_version"}
       targets << Target.new(Kind::Video, query["id"]? || "")
-    when "download"
+    when {"POST", "download"}
       targets << Target.new(Kind::Video, body["id"]? || "")
-    when .starts_with?("api/manifest/dash/id/")
-      targets << Target.new(Kind::Video, segments[4]? || "")
-    when .starts_with?("api/v1/captions/")
-      targets << Target.new(Kind::Video, segments[3]? || "")
+    when {"GET", "videoplayback"}
+      # Signed stream URL, see the module docs
+    else
+      if method == "GET" && segments.size == 5 && sub_path.starts_with?("api/manifest/dash/id/")
+        targets << Target.new(Kind::Video, segments[4])
+      elsif method == "GET" && segments.size == 4 && sub_path.starts_with?("api/v1/captions/")
+        targets << Target.new(Kind::Video, segments[3])
+      else
+        targets << Target.new(Kind::Deny)
+      end
     end
   end
 
   # Decides whether the targets are all approved. The block resolves the
   # channel ID of a video, and must return nil when it can't be resolved.
-  def allowed?(targets : Array(Target), approval : Approval, & : String -> String?) : Bool
+  def allowed?(targets : Array(Target)?, approval : Approval, & : String -> String?) : Bool
+    # No policy for the route: fail closed
+    return false if targets.nil?
+
     targets.all? do |target|
       case target.kind
       in .deny?
@@ -248,6 +359,13 @@ module Invidious::RestrictedMode
   #  Request handling
   # -------------------
 
+  # Whether a catalog page (popular, trending, search) is offered to the
+  # current requester: enabled by the administrator, and the requester
+  # isn't restricted.
+  def page_available?(env : HTTP::Server::Context, page : String) : Bool
+    return CONFIG.page_enabled?(page) && approval(env).nil?
+  end
+
   # Returns the approval of the current requester, or nil when the
   # requester is not restricted (restricted mode inactive, or admin).
   def approval(env : HTTP::Server::Context) : Approval?
@@ -263,7 +381,12 @@ module Invidious::RestrictedMode
       return cached.as(Approval)
     end
 
-    approval = Approval.new(Invidious::Database::Users.select_subscriptions_union(CONFIG.admins).to_set)
+    admin_subscriptions = [] of String
+    if use_admin_subscriptions?
+      admin_subscriptions = Invidious::Database::Users.select_subscriptions_union(CONFIG.admins)
+    end
+
+    approval = Approval.new(approved_channels(CONFIG, admin_subscriptions))
     env.set "restricted_mode_approval", approval
     return approval
   end
@@ -292,16 +415,19 @@ module Invidious::RestrictedMode
   def check(env : HTTP::Server::Context, & : -> Invidious::User?) : Bool
     return true if !active?
 
+    route = env.route
     req = RequestView.new(
-      method: env.request.method,
+      method: route.method,
+      route: route.path,
       path: env.request.path,
+      params: env.params.url,
       query: env.params.query,
       body: form_body(env),
       json_video_id: json_video_id(env),
     )
 
     targets = classify(req)
-    return true if targets.empty?
+    return true if targets && targets.empty?
 
     user = yield
     return true if admin?(user)

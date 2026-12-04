@@ -6,11 +6,11 @@
     <% feed_menu.reject! do |feed|
         case feed
         when "Popular"
-            !CONFIG.page_enabled?("popular")
+            !Invidious::RestrictedMode.page_available?(env, "popular")
         when "Trending"
-            !CONFIG.page_enabled?("trending")
+            !Invidious::RestrictedMode.page_available?(env, "trending")
         when ""
-            !CONFIG.page_enabled?("search")
+            !Invidious::RestrictedMode.page_available?(env, "search")
         else
             false
         end
