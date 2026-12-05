@@ -247,6 +247,7 @@ module Invidious::Routes::PreferencesRoute
     when .forbidden?     then return Errors.error_template(403, "preferences_descriptions_forbidden")
     when .invalid_token? then return Errors.error_template(403, "preferences_descriptions_invalid_token")
     when .read_only?     then return Errors.error_template(409, Invidious::Descriptions::Store.read_only_reason || "preferences_descriptions_read_only_env")
+    when .unavailable?   then return Errors.error_template(503, Invidious::Descriptions::Store.notice(Invidious::Descriptions::Store.state) || "preferences_descriptions_unavailable")
     when .change?
       begin
         Invidious::Descriptions::Store.save(Invidious::Descriptions::Policy.wanted(body))

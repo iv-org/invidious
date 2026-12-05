@@ -339,8 +339,8 @@
                     <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" form="descriptions_policy" <% if descriptions_state.try &.value %>checked<% end %>>
                     <button type="submit" form="descriptions_policy" id="descriptions_save" class="pure-button"><%= I18n.translate(locale, "preferences_descriptions_save") %></button>
                     <% end %>
-                    <% if descriptions_state.try &.source.unavailable? %>
-                    <span class="preference-description" id="descriptions_enabled_unavailable"><%= I18n.translate(locale, "preferences_descriptions_unavailable") %></span>
+                    <% if descriptions_notice = descriptions_state.try { |state| Invidious::Descriptions::Store.notice(state) } %>
+                    <span class="preference-description" id="descriptions_enabled_unavailable"><%= I18n.translate(locale, descriptions_notice) %></span>
                     <% end %>
                     <span class="preference-description"><%= I18n.translate(locale, "preferences_descriptions_enabled_description") %></span>
                 </div>

@@ -31,12 +31,16 @@ module Invidious::Descriptions
 
   # Whether the descriptions are sent in response to the request *env*.
   #
-  # While they are only sent to the administrators, the response depends on
-  # who asks: it is marked private and not stored (shared caches and
-  # proxies must not hand it to someone else).
+  # The response is marked private and not stored (shared caches and
+  # proxies must not keep it) unless it can't change until restart
+  # (`INVIDIOUS_DESCRIPTIONS_ENABLED=true`): while they are only sent to
+  # the administrators it depends on who asks, and while the administrators
+  # can switch them off a stored copy would keep showing them afterwards.
   def visible?(env : HTTP::Server::Context) : Bool
-    return true if enabled?
+    state = Store.state
+    return true if state.value && state.source.environment?
     mark_private(env)
+    return true if state.value
     return visible_to?(env.get?("user").try &.as(Invidious::User))
   end
 
@@ -54,9 +58,8 @@ module Invidious::Descriptions
   # or a background job), they are only sent when `descriptions_enabled`
   # is true.
   def visible? : Bool
-    return true if enabled?
     env = Fiber.current.invidious_request
-    return false if env.nil?
+    return enabled? if env.nil?
     return visible?(env)
   end
 
@@ -117,13 +120,16 @@ end
 #    and container that uses the same database and kept across restarts,
 #    whatever the configuration source (file or inline `INVIDIOUS_CONFIG`,
 #    as in the standard docker-compose.yml);
-# 3. when nothing was saved (no row, or no table yet): `descriptions_enabled`
+# 3. when nothing was saved (the table has no row): `descriptions_enabled`
 #    of the configuration (file or inline), or its default (true).
 #
 # Nothing is kept in memory between requests: another process's change
 # applies on the next request. Within a request the value is read once
-# (`RequestHandler`). If the database can't be read, the descriptions are
-# only sent to the administrators (fails closed) until it can.
+# (`RequestHandler`). If the database can't be read, or the table doesn't
+# exist (`check_tables` off and migrations not run: a saved value can't be
+# told apart from none), the descriptions are only sent to the
+# administrators (fails closed) until it can, and the administrators are
+# told why in their preferences (`.notice`).
 #
 # Only this setting is stored in the database; the other administrator
 # settings are written by `Invidious::AdminSettings`.
@@ -136,22 +142,31 @@ module Invidious::Descriptions::Store
   class Error < Exception
   end
 
+  # The `descriptions_setting` table doesn't exist
+  class MissingTable < Error
+    def initialize
+      super("the descriptions_setting table doesn't exist (check_tables: true, --migrate, or config/sql/descriptions_setting.sql)")
+    end
+  end
+
   enum Source
     Environment   # INVIDIOUS_DESCRIPTIONS_ENABLED
     Database      # saved by an administrator
-    Configuration # configuration file, inline configuration or default
+    Configuration # nothing saved (empty table): configuration or default
     Unavailable   # the database can't be read: fails closed
+    MissingTable  # the table doesn't exist: fails closed
   end
 
   record State, value : Bool, source : Source
 
   # Where the administrators' value is stored
   abstract class Backend
-    # The saved value, nil when none was saved. Raises when it can't be
-    # read.
+    # The saved value, nil when none was saved. Raises `MissingTable` when
+    # the storage doesn't exist, another error when it can't be read.
     abstract def read : Bool?
 
-    # Saves *value*. Raises when it can't be saved.
+    # Saves *value*. Raises (`MissingTable` included) when it can't be
+    # saved.
     abstract def write(value : Bool) : Nil
   end
 
@@ -167,12 +182,11 @@ module Invidious::Descriptions::Store
     end
 
     # A missing table (not created yet: `check_tables` off and migrations
-    # not run) means nothing was saved; any other error raises.
+    # not run) raises `MissingTable`: it isn't the same as nothing saved.
     def read : Bool?
       @db.query_one?("SELECT enabled FROM #{TABLE} WHERE id", as: Bool)
     rescue ex : PQ::PQError
-      return nil if ex.field_message(:code) == UNDEFINED_TABLE
-      raise ex
+      raise missing(ex)
     end
 
     def write(value : Bool) : Nil
@@ -180,6 +194,13 @@ module Invidious::Descriptions::Store
         INSERT INTO #{TABLE} (id, enabled, updated_at) VALUES (true, $1, now())
         ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at
         SQL
+
+    rescue ex : PQ::PQError
+      raise missing(ex)
+    end
+
+    private def missing(ex : PQ::PQError) : Exception
+      ex.field_message(:code) == UNDEFINED_TABLE ? MissingTable.new : ex
     end
   end
 
@@ -228,6 +249,11 @@ module Invidious::Descriptions::Store
     return State.new(config.descriptions_enabled, Source::Environment) if @@env_override
     saved = begin
       backend.read
+    rescue ex : MissingTable
+      {% if @top_level.has_constant?(:LOGGER) %}
+        LOGGER.error("descriptions_enabled: #{ex.message}, descriptions are only sent to the administrators")
+      {% end %}
+      return State.new(false, Source::MissingTable)
     rescue ex
       {% if @top_level.has_constant?(:LOGGER) %}
         LOGGER.error("descriptions_enabled: the saved setting can't be read (#{ex.class}), descriptions are only sent to the administrators")
@@ -260,6 +286,16 @@ module Invidious::Descriptions::Store
     fiber.invidious_descriptions_state = State.new(value, Source::Database) if fiber.invidious_request
   end
 
+  # The translation key of the notice for the administrators when the
+  # saved value can't be read (*state*), nil otherwise
+  def notice(state : State) : String?
+    case state.source
+    when .missing_table? then "preferences_descriptions_missing_table"
+    when .unavailable?   then "preferences_descriptions_unavailable"
+    else                      nil
+    end
+  end
+
   # The translation key explaining why the setting can't be changed from
   # the preferences, nil when it can
   def read_only_reason : String?
@@ -274,7 +310,11 @@ end
 # Only considered when the form says it carries the setting (`MARKER`): an
 # older form, or any other preferences save, leaves it as it is (an absent
 # checkbox doesn't turn it off). Then it must come from an authenticated
-# administrator with a CSRF token of their session (`Tokens`). It is posted
+# administrator with a CSRF token of their session (`Tokens`). It is
+# compared with the saved value only: while nothing is saved, an explicit
+# choice is saved even if it is the configuration value; while the saved
+# value can't be read (or the table is missing), nothing is reported as
+# done. It is posted
 # by its own form (`POST /preferences/descriptions`), separate from the
 # other administrator settings (configuration file): a change is saved alone
 # (`Store.save`) and only applies once saved.
@@ -288,14 +328,15 @@ module Invidious::Descriptions::Policy
 
   enum Outcome
     Absent       # the form doesn't carry the setting: unchanged
-    Unchanged    # same value as the current one
+    Unchanged    # same value as the saved one
     Change       # to be saved (`.wanted`)
     Forbidden    # not an authenticated administrator
     InvalidToken # missing or wrong CSRF token
     ReadOnly     # set by the environment (see `Store.read_only_reason`)
+    Unavailable  # the saved value can't be read, or no table (`Store.notice`)
 
     def error? : Bool
-      forbidden? || invalid_token? || read_only?
+      forbidden? || invalid_token? || read_only? || unavailable?
     end
   end
 
@@ -322,8 +363,10 @@ module Invidious::Descriptions::Policy
       return Outcome::InvalidToken
     end
 
-    return Outcome::Unchanged if wanted(body) == Store.enabled?(config)
-    return Outcome::ReadOnly if Store.read_only_reason
+    return Outcome::ReadOnly if Store.read_only_reason # even when equal
+    state = Store.state(config)
+    return Outcome::Unavailable if Store.notice(state)
+    return Outcome::Unchanged if state.source.database? && wanted(body) == state.value
     return Outcome::Change
   end
 end

@@ -84,17 +84,21 @@ end
 private class MemoryBackend < Invidious::Descriptions::Store::Backend
   property saved : Bool? = nil
   property? failing = false
+  # The table isn't there (`check_tables` off, migrations not run)
+  property? missing = false
   getter reads = 0
   getter writes = 0
 
   def read : Bool?
     @reads += 1
     raise IO::Error.new("database unavailable (spec)") if failing?
+    raise Invidious::Descriptions::Store::MissingTable.new if missing?
     @saved
   end
 
   def write(value : Bool) : Nil
     raise IO::Error.new("database unavailable (spec)") if failing?
+    raise Invidious::Descriptions::Store::MissingTable.new if missing?
     @writes += 1
     @saved = value
   end
@@ -491,6 +495,21 @@ Spectator.describe Invidious::Descriptions::Store do
       expect(Invidious::Descriptions.visible_to?(policy_user(POLICY_CHILD), Config.from_yaml(%(admins: ["#{POLICY_ADMIN}"])))).to eq(false)
       # Administrators still see them
       expect(Invidious::Descriptions.visible_to?(policy_user(POLICY_ADMIN), Config.from_yaml(%(admins: ["#{POLICY_ADMIN}"])))).to eq(true)
+      expect(Store.notice(Store.state(config))).to eq("preferences_descriptions_unavailable")
+    end
+
+    it "fails closed when the table is missing, never as if nothing was saved, with a notice for the administrators" do
+      backend.missing = true
+      expect(Store.state(Config.from_yaml(""))).to eq(Store::State.new(false, Store::Source::MissingTable))
+      admins = Config.from_yaml(%(admins: ["#{POLICY_ADMIN}"]))
+      expect(Invidious::Descriptions.visible_to?(policy_user(POLICY_CHILD), admins)).to eq(false)
+      expect(Invidious::Descriptions.visible_to?(nil, admins)).to eq(false)
+      expect(Invidious::Descriptions.visible_to?(policy_user(POLICY_ADMIN), admins)).to eq(true)
+      expect(Store.notice(Store.state(config))).to eq("preferences_descriptions_missing_table")
+
+      backend.missing = false # empty table: nothing saved, no notice
+      expect(Store.state(config)).to eq(Store::State.new(false, Store::Source::Configuration))
+      expect(Store.notice(Store.state(config))).to be_nil
     end
 
     it "is read again for each request (another process's change applies), once within a request" do
@@ -533,6 +552,12 @@ Spectator.describe Invidious::Descriptions::Store do
       expect { Store.save(false) }.to raise_error(Store::Error, "can't be saved (IO::Error)")
       backend.failing = false
       expect(backend.saved).to be_nil
+    end
+
+    it "raises when the table is missing, saves nothing" do
+      backend.missing = true
+      expect { Store.save(true) }.to raise_error(Store::MissingTable)
+      expect(backend.writes).to eq(0)
     end
   end
 end
@@ -610,7 +635,15 @@ Spectator.describe "descriptions_enabled in the database" do
     skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
     fresh(url) do |db|
       backend = Store::DatabaseBackend.new(db)
-      expect(backend.read).to be_nil # no table yet: nothing saved
+      # No table yet: not the same as nothing saved (fails closed)
+      expect { backend.read }.to raise_error(Store::MissingTable)
+      expect { backend.write(true) }.to raise_error(Store::MissingTable)
+      use_backend(backend)
+      begin
+        expect(Store.state(Config.from_yaml(""))).to eq(Store::State.new(false, Store::Source::MissingTable))
+      ensure
+        use_backend(nil)
+      end
 
       2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) } }
       expect(backend.read).to be_nil # no row
@@ -722,7 +755,31 @@ Spectator.describe Invidious::Descriptions::Policy do
   it "asks for the administrator's change with a token of their session, changes nothing itself" do
     expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
     expect(Policy.wanted(admin_form)).to eq(true)
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged)
+    backend.saved = false
+    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged) # already saved
+    expect(backend.writes).to eq(0)
+  end
+
+  it "saves an explicit choice while nothing is saved, even the configuration value" do
+    # Empty table, the configuration says false: false is still saved, so
+    # that a later configuration change doesn't override the choice
+    expect(Store.state(config).source.configuration?).to eq(true)
+    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
+    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
+  end
+
+  it "never reports success when the saved value can't be read or the table is missing, false included" do
+    backend.failing = true
+    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
+    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
+    backend.failing = false
+    backend.missing = true
+    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
+    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
+    expect(Policy::Outcome::Unavailable.error?).to eq(true)
+    # Authorization first
+    expect(apply(admin_form(CHILD_SID), child, CHILD_SID)).to eq(Policy::Outcome::Forbidden)
+    expect(apply(admin_form(token: "not json"), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
     expect(backend.writes).to eq(0)
   end
 
@@ -779,6 +836,8 @@ Spectator.describe Invidious::Descriptions::Policy do
     expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
     use_backend(backend, env_override: true)
     expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::ReadOnly)
+    # Even when the form asks for the environment value (false here)
+    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::ReadOnly)
     configure_file(nil)
   end
 end
@@ -806,10 +865,35 @@ Spectator.describe "descriptions policy responses" do
     expect(env.response.headers["Cache-Control"]?).to eq("private, no-store")
   end
 
-  it "keep their caching otherwise" do
+  it "are not stored while the administrators can switch the descriptions off (no stale shared copy)" do
+    CONFIG.descriptions_enabled = true # nothing saved: the configuration says true
+    env = context
+    expect(Invidious::Descriptions.visible?(env)).to eq(true)
+    expect(env.response.headers["Cache-Control"]?).to eq("private, no-store")
+
+    backend = MemoryBackend.new
+    backend.saved = true
+    use_backend(backend)
+    env = context
+    Invidious::Descriptions.within_request(env) { expect(Invidious::Descriptions.visible?).to eq(true) }
+    expect(env.response.headers["Cache-Control"]?).to eq("private, no-store")
+  end
+
+  it "fail closed and are not stored when the table is missing" do
+    backend = MemoryBackend.new
+    backend.missing = true
+    use_backend(backend)
     CONFIG.descriptions_enabled = true
     env = context
-    Invidious::Descriptions.visible?(env)
+    expect(Invidious::Descriptions.visible?(env)).to eq(false)
+    expect(env.response.headers["Cache-Control"]?).to eq("private, no-store")
+  end
+
+  it "keep their caching when INVIDIOUS_DESCRIPTIONS_ENABLED=true (fixed until restart)" do
+    use_backend(MemoryBackend.new, env_override: true)
+    CONFIG.descriptions_enabled = true
+    env = context
+    expect(Invidious::Descriptions.visible?(env)).to eq(true)
     expect(env.response.headers["Cache-Control"]?).to be_nil
   end
 end
@@ -838,6 +922,8 @@ Spectator.describe "descriptions policy sources" do
     expect(descriptions.index!("Descriptions::Policy.apply")).to be < descriptions.index!("Descriptions::Store.save")
     expect(descriptions).not_to contain("AdminSettings")
     expect(descriptions).not_to contain("update_preferences")
+    # A save that can't be made or checked is never reported as done
+    expect(descriptions).to match(/when \.unavailable\?\s+then return Errors\.error_template\(503, /)
 
     routing = File.read(File.join(SRC, "routing.cr"))
     expect(routing).to contain(%(post "/preferences/descriptions", Routes::PreferencesRoute, :update_descriptions))
@@ -865,5 +951,13 @@ Spectator.describe "descriptions policy sources" do
     expect(view).to contain(%(<button type="submit" form="descriptions_policy"))
     expect(view).to match(/<% if descriptions_read_only %>\s*<input id="descriptions_enabled" type="checkbox" disabled/)
     expect(view).to contain("<% if descriptions_csrf_token && !descriptions_read_only %>")
+    # The administrators are told why (database unreadable, table missing)
+    expect(view).to contain(%(<% if descriptions_notice = descriptions_state.try { |state| Invidious::Descriptions::Store.notice(state) } %>))
+    locale = JSON.parse(File.read(File.join(__DIR__, "../../locales/en-US.json")))
+    {"preferences_descriptions_unavailable", "preferences_descriptions_missing_table"}.each do |key|
+      expect(locale[key]?).not_to be_nil
+    end
+    expect(locale["preferences_descriptions_missing_table"].as_s).to contain("check_tables")
+    expect(locale["preferences_descriptions_missing_table"].as_s).to contain("--migrate")
   end
 end
