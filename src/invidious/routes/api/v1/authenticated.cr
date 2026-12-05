@@ -49,6 +49,9 @@ module Invidious::Routes::API::V1::Authenticated
              end
       Invidious::User::Import.from_invidious(user, body)
       env.response.status_code = 204
+    rescue ex : ImportInterruptedException
+      # Partial import: not a 204
+      return Errors.error_json(409, ex, {"partial" => true})
     rescue ex : InfoException
       return Errors.error_json(400, ex)
     rescue ex
@@ -331,22 +334,15 @@ module Invidious::Routes::API::V1::Authenticated
       return Errors.error_json(400, InvalidVideoID.new(video_id))
     end
 
-    # Prevent duplicate videos in the same playlist (checked before the
-    # length limit: a video that is already there is a 409 even when the
-    # playlist is full).
-    #
-    # This first check only spares the request to YouTube below: it is made
-    # again, on the current state of the playlist, by
-    # `Database::Playlists.add_video`.
-    check = Invidious::Playlists::Playlists.add_video_check(playlist.index.size, CONFIG.playlist_length_limit) do
-      !Invidious::Database::PlaylistVideos.select_index(plid, video_id).nil?
-    end
-    case check
-    in .duplicate?
+    # Prevent duplicate videos in the same playlist. This early check only
+    # spares the request to YouTube below, and only for a video that is
+    # there now. The length limit isn't checked here: `playlist` was read
+    # before this lookup, so its size may describe another state of the
+    # playlist. `Database::Playlists.add_video` makes both checks, in that
+    # order (a duplicate is a 409 even when the playlist is full), on the
+    # current state, under the lock of the playlist.
+    if Invidious::Database::PlaylistVideos.select_index(plid, video_id)
       return Errors.error_json(409, "Video already exists in this playlist")
-    in .full?
-      return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
-    in .ok?
     end
 
     begin

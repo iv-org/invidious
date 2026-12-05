@@ -128,8 +128,9 @@ module Invidious::Database::Playlists
       next AddVideoResult.new(AddVideoStatus::NotFound) if locked.nil?
       next AddVideoResult.new(AddVideoStatus::NotOwner) if locked.author != author
 
-      # Same order as the unlocked check of the routes: a video that is
-      # already there is a duplicate, even when the playlist is full
+      # The authoritative checks (the routes only make an early duplicate
+      # check): a video that is already there is a duplicate, even when the
+      # playlist is full
       check = Invidious::Playlists::Playlists.add_video_check(locked.index.size, limit) do
         !PlaylistVideos.select_index(video.plid, video.id, conn).nil?
       end

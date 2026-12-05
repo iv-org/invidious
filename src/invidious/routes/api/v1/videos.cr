@@ -413,6 +413,10 @@ module Invidious::Routes::API::V1::Videos
       return Errors.error_json(500, ex)
     end
 
+    # Restricted mode: drop recommendations of channels that aren't
+    # approved (as for /api/v1/videos/:id)
+    Invidious::RestrictedMode.prune_video!(video, Invidious::RestrictedMode.approval(env))
+
     return JSON.build do |json|
       json.object do
         json.field "startTime", start_time

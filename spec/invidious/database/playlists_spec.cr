@@ -5,6 +5,8 @@ require "../../../src/invidious/database/migrator.cr"
 require "../../../src/invidious/database/migrations/0008_create_playlists_table.cr"
 require "../../../src/invidious/database/migrations/0009_create_playlist_videos_table.cr"
 require "../../../src/invidious/database/playlists.cr"
+require "../../../src/invidious/exceptions.cr"
+require "../../../src/invidious/user/imports.cr"
 
 # Regression harness of the locked playlist writes (see the "Videos
 # (locked)" section of src/invidious/database/playlists.cr), against a real
@@ -148,16 +150,25 @@ private module PlaylistSpec
           end
         end
 
-        # Every writer is blocked by the gate. (Asked outside of the
-        # transaction of the gate, where the activity would be a snapshot.)
+        # Every writer is blocked by this gate: directly, or behind another
+        # writer that waits for it (row lock queue). Other backends, e.g.
+        # of another spec process sharing the database, aren't counted.
+        # (Asked outside of the transaction of the gate, where the activity
+        # would be a snapshot.)
+        gate_pid = gate.query_one("SELECT pg_backend_pid()", as: Int32)
         waiting_request = <<-SQL
-          SELECT count(*) FROM pg_stat_activity
-          WHERE datname = current_database() AND pid <> pg_backend_pid()
-            AND wait_event_type = 'Lock' AND query LIKE $1
+          WITH RECURSIVE blocked(pid) AS (
+            SELECT pid FROM pg_stat_activity
+            WHERE $1 = ANY (pg_blocking_pids(pid))
+            UNION
+            SELECT a.pid FROM pg_stat_activity a, blocked b
+            WHERE b.pid = ANY (pg_blocking_pids(a.pid))
+          )
+          SELECT count(*) FROM blocked
           SQL
         deadline = Time.monotonic + 20.seconds
         loop do
-          waiting = PG_DB.query_one(waiting_request, "%playlist%", as: Int64)
+          waiting = PG_DB.query_one(waiting_request, gate_pid, as: Int64)
           break if waiting == writers.size
           raise "#{waiting} of #{writers.size} writers are waiting for the playlist" if Time.monotonic > deadline
           sleep 5.milliseconds
@@ -337,6 +348,24 @@ Spectator.describe Invidious::Database::Playlists do
     it "writes nothing when the playlist is gone" do
       missing = "#{seed(0)}missing"
       expect(Playlists.append_video(video(missing, "newvideo001", 71))).to eq(false)
+      expect(PlaylistSpec.rows(missing)).to be_empty
+    end
+  end
+
+  describe "imported videos (User::Import.append_imported_video)" do
+    it "adds the video of a playlist being imported" do
+      plid = seed(1)
+      Invidious::User::Import.append_imported_video(video(plid, "newvideo001", 72), "Synthetic")
+
+      expect(state(plid).rows).to eq([{"seed0", 1_i64}, {"newvideo001", 72_i64}])
+    end
+
+    it "reports an import interrupted by the deletion of the playlist, without writing" do
+      # Regression: the import stopped silently and was reported as complete
+      missing = "#{seed(0)}missing"
+      expect {
+        Invidious::User::Import.append_imported_video(video(missing, "newvideo001", 73), "Deleted list")
+      }.to raise_error(ImportInterruptedException, /"Deleted list" was deleted while it was being imported/)
       expect(PlaylistSpec.rows(missing)).to be_empty
     end
   end

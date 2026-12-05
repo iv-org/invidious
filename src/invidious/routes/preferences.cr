@@ -369,5 +369,11 @@ module Invidious::Routes::PreferencesRoute
     end
 
     env.redirect referer
+  rescue ex : ImportInterruptedException
+    # A partial import: report it instead of redirecting as if the import
+    # was complete
+    haltf(env, status_code: 409,
+      response: Errors.error_template(409, ex)
+    )
   end
 end

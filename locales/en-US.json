@@ -526,5 +526,6 @@
     "restricted_mode_admin_registration": "This account name is reserved for the administrator.",
     "search_restricted_mode_placeholder": "Search approved channels...",
     "search_restricted_mode_hint": "Search within the channels approved by the administrator.",
-    "search_restricted_mode_notice": "Searching within the channels approved by the administrator only."
+    "search_restricted_mode_notice": "Searching within the channels approved by the administrator only.",
+    "add_playlist_items_search_unavailable": "Searching for videos is not available on this instance. Add videos to this playlist from their watch page."
 }

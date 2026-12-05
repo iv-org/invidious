@@ -257,12 +257,15 @@ module Invidious::Routes::Playlists
       return env.redirect referer
     end
 
+    # This page searches YouTube: honor the search page toggle and
+    # restricted mode. The template explains why the search form is missing
+    # when it isn't available.
+    search_available = Invidious::RestrictedMode.page_available?(env, "search")
+
     begin
       query = Invidious::Search::Query.new(env.params.query, :playlist, region)
 
-      # This page searches YouTube: honor the search page toggle and
-      # restricted mode
-      if CONFIG.page_enabled?("search") && Invidious::RestrictedMode.approval(env).nil?
+      if search_available
         items = query.process.select(SearchVideo).map(&.as(SearchVideo))
       else
         items = [] of SearchVideo
@@ -334,30 +337,19 @@ module Invidious::Routes::Playlists
     when "add_video"
       video_id = env.params.query["video_id"]
 
-      # Prevent duplicate videos in the same playlist (checked before the
-      # length limit: a video that is already there is a no-op even when
-      # the playlist is full).
-      #
-      # This first check only spares the request to YouTube below: it is
-      # made again, on the current state of the playlist, by
-      # `Database::Playlists.add_video`.
-      check = Invidious::Playlists::Playlists.add_video_check(playlist.index.size, CONFIG.playlist_length_limit) do
-        !Invidious::Database::PlaylistVideos.select_index(playlist_id, video_id).nil?
-      end
-      case check
-      in .duplicate?
+      # Prevent duplicate videos in the same playlist. This early check
+      # only spares the request to YouTube below, and only for a video that
+      # is there now. The length limit isn't checked here: `playlist` was
+      # read before this lookup, so its size may describe another state of
+      # the playlist. `Database::Playlists.add_video` makes both checks, in
+      # that order (a duplicate is a no-op even when the playlist is full),
+      # on the current state, under the lock of the playlist.
+      if Invidious::Database::PlaylistVideos.select_index(playlist_id, video_id)
         if redirect
           return env.redirect referer
         else
           return Errors.error_json(409, "Video already exists in this playlist")
         end
-      in .full?
-        if redirect
-          return Errors.error_template(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
-        else
-          return Errors.error_json(400, "Playlist cannot have more than #{CONFIG.playlist_length_limit} videos")
-        end
-      in .ok?
       end
 
       begin

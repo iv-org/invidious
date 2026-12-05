@@ -73,12 +73,26 @@ struct Invidious::User
           })
 
           # Row and playlist index are written together, under the lock of
-          # the playlist; stop if the playlist was deleted in the meantime
-          break if !Invidious::Database::Playlists.append_video(playlist_video)
+          # the playlist; stop (and report it) if the playlist was deleted
+          # in the meantime
+          append_imported_video(playlist_video, title)
         end
       end
 
       return playlist
+    end
+
+    # Adds a video to a playlist being imported. Raises
+    # `ImportInterruptedException` (nothing written) when the playlist was
+    # deleted during the import, so that the import isn't reported as
+    # complete.
+    def append_imported_video(playlist_video : PlaylistVideo, title : String) : Nil
+      return if Invidious::Database::Playlists.append_video(playlist_video)
+
+      raise ImportInterruptedException.new(
+        "The playlist \"#{title}\" was deleted while it was being imported. " \
+        "The import was interrupted: what was imported before is kept, the rest was not imported."
+      )
     end
 
     # -------------------
@@ -153,9 +167,9 @@ struct Invidious::User
             })
 
             # Row and playlist index are written together, under the lock
-            # of the playlist; stop if the playlist was deleted in the
-            # meantime
-            break if !Invidious::Database::Playlists.append_video(playlist_video)
+            # of the playlist; stop (and report it) if the playlist was
+            # deleted in the meantime
+            append_imported_video(playlist_video, title)
           end
         end
       end
