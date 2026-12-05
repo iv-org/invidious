@@ -21,8 +21,8 @@ require "file_utils"
 
 SABR_DEPENDENCIES = {
   "shaka-player" => {
-    "version" => "5.3.6",
-    "sha256"  => "0405c850ad2e2da688c6aeb980dadac96b88f2b381724a775bc192375837c410",
+    "version" => "5.3.7",
+    "sha256"  => "1613d17d9dbe713e5360d8f9355b16bc28439e4623d504b75b733dda6034fff2",
     # Files or directories extracted from the package tarball: path in the
     # tarball => destination
     "files" => {
