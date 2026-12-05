@@ -529,5 +529,11 @@
     "search_restricted_mode_notice": "Searching within the channels approved by the administrator only.",
     "add_playlist_items_search_unavailable": "Searching for videos is not available on this instance. Add videos to this playlist from their watch page.",
     "preferences_descriptions_enabled_label": "Show descriptions to everyone: ",
-    "preferences_descriptions_enabled_description": "Instance-wide. When unchecked, the descriptions of YouTube videos, channels and playlists (and their links) are only sent to administrators. Titles, comments and other content are unchanged. This is not a device or network filter."
+    "preferences_descriptions_enabled_description": "Instance-wide. When unchecked, the descriptions of YouTube videos, channels and playlists (and their links) are only sent to administrators. Titles, comments and other content are unchanged. This is not a device or network filter.",
+    "preferences_descriptions_read_only_inline": "Can't be changed here: the configuration is passed in the INVIDIOUS_CONFIG environment variable, a change wouldn't survive a restart. Change descriptions_enabled there.",
+    "preferences_descriptions_read_only_env": "Can't be changed here: it is set by the INVIDIOUS_DESCRIPTIONS_ENABLED environment variable, a change wouldn't survive a restart. Change it there.",
+    "preferences_descriptions_read_only_unwritable": "Can't be changed here: the configuration file can't be written, a change wouldn't survive a restart. Change descriptions_enabled in the configuration file.",
+    "preferences_descriptions_forbidden": "Only administrators can change this setting.",
+    "preferences_descriptions_invalid_token": "The form has expired or is invalid. Reload the preferences and try again. Nothing was changed.",
+    "preferences_descriptions_save_failed": "The setting couldn't be saved to the configuration file. Nothing was changed."
 }

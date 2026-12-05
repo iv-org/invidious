@@ -357,7 +357,15 @@ https_only: false
 ## API (`description` and `descriptionHtml` are kept, empty) and the RSS
 ## feeds. Non-administrators can't turn it back on (preferences, cookies,
 ## API and URL parameters have no effect on it). Administrators can change
-## it in their preferences, it is then written to this file.
+## it in their preferences: only the `descriptions_enabled` line of the file
+## the configuration was loaded from (this file, or INVIDIOUS_CONFIG_FILE)
+## is then written, before the change applies. When the configuration is
+## passed in INVIDIOUS_CONFIG, the setting is set by
+## INVIDIOUS_DESCRIPTIONS_ENABLED, or the file can't be written, it can't
+## be changed from the preferences (a change wouldn't survive a restart).
+##
+## The `admins` emails can't be registered (whatever this setting is):
+## create an administrator's account before adding it to `admins`.
 ##
 ## It is independent of restricted mode and of the other page settings.
 ##

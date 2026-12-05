@@ -7,12 +7,31 @@ module Invidious::Routes::PreferencesRoute
 
     referer = get_referer(env)
 
+    # The administrator section carries a CSRF token of the session and the
+    # instance settings: not for caches
+    if (sid = env.get?("sid").try &.as(String)) && Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User))
+      descriptions_csrf_token = Invidious::Descriptions::Policy.csrf_token(sid)
+      descriptions_read_only = Invidious::Descriptions::Store.read_only_reason
+      Invidious::Descriptions.mark_private(env)
+    end
+
     templated "user/preferences"
   end
 
   def self.update(env)
     locale = env.get("preferences").as(Preferences).locale
     referer = get_referer(env)
+
+    # `descriptions_enabled` (instance-wide), before anything else is
+    # changed: a refused or failed change leaves everything as it was
+    policy = Invidious::Descriptions::Policy.apply(
+      env.params.body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
+    case policy
+    when .forbidden?     then return Errors.error_template(403, "preferences_descriptions_forbidden")
+    when .invalid_token? then return Errors.error_template(403, "preferences_descriptions_invalid_token")
+    when .read_only?     then return Errors.error_template(409, Invidious::Descriptions::Store.read_only_reason || "preferences_descriptions_read_only_unwritable")
+    when .failed?        then return Errors.error_template(500, "preferences_descriptions_save_failed")
+    end
 
     video_loop = env.params.body["video_loop"]?.try &.as(String)
     video_loop ||= "off"
@@ -213,8 +232,7 @@ module Invidious::Routes::PreferencesRoute
           search: (env.params.body["search_enabled"]?.try &.as(String) || "off") == "on",
         )
 
-        # Instance-wide, see `Invidious::Descriptions`
-        CONFIG.descriptions_enabled = (env.params.body["descriptions_enabled"]?.try &.as(String) || "off") == "on"
+        # `descriptions_enabled` was saved above (`Descriptions::Policy`)
 
         captcha_enabled = env.params.body["captcha_enabled"]?.try &.as(String)
         captcha_enabled ||= "off"
