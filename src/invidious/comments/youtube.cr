@@ -1,7 +1,7 @@
 module Invidious::Comments
   extend self
 
-  def fetch_youtube(id, cursor, format, locale, thin_mode, region, sort_by = "top")
+  def fetch_youtube(id, cursor, format, locale, thin_mode, region, sort_by = "top", hide_continuations = false)
     case cursor
     when nil, ""
       ctoken = Comments.produce_continuation(id, cursor: "", sort_by: sort_by)
@@ -13,7 +13,7 @@ module Invidious::Comments
 
     client_config = YoutubeAPI::ClientConfig.new(region: region)
     response = YoutubeAPI.next(continuation: ctoken, client_config: client_config)
-    return parse_youtube(id, response, format, locale, thin_mode, sort_by)
+    return parse_youtube(id, response, format, locale, thin_mode, sort_by, hide_continuations: hide_continuations)
   end
 
   def fetch_community_post_comments(ucid, post_id, sort_by = "top")
@@ -61,7 +61,7 @@ module Invidious::Comments
     return initial_data
   end
 
-  def parse_youtube(id, response, format, locale, thin_mode, sort_by = "top", is_post = false)
+  def parse_youtube(id, response, format, locale, thin_mode, sort_by = "top", is_post = false, hide_continuations = false)
     contents = nil
 
     if on_response_received_endpoints = response["onResponseReceivedEndpoints"]?
@@ -295,6 +295,10 @@ module Invidious::Comments
         end
       end
     end
+
+    # Restricted mode: no following pages or replies, see
+    # `RestrictedMode::VIDEO_COMMENTS_CONTINUATION_ROUTES`
+    response = RestrictedMode.strip_continuations(response) if hide_continuations
 
     if format == "html"
       response = JSON.parse(response)

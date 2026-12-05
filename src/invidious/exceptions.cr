@@ -6,6 +6,12 @@
 class InfoException < Exception
 end
 
+# An import that stopped part way: a playlist being imported was deleted
+# before all of its videos were added. The data imported before it is kept,
+# the rest of the import isn't done.
+class ImportInterruptedException < InfoException
+end
+
 # Exception used to hold the bogus UCID during a channel search.
 class ChannelSearchException < InfoException
   getter channel : String

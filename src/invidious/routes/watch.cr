@@ -54,6 +54,9 @@ module Invidious::Routes::Watch
       return Errors.error_template(500, ex)
     end
 
+    # Restricted mode: drop recommendations of channels that aren't approved
+    Invidious::RestrictedMode.prune_video!(video, Invidious::RestrictedMode.approval(env))
+
     if preferences.annotations_subscribed &&
        subscriptions.includes?(video.ucid) &&
        (env.params.query["iv_load_policy"]? || "1") == "1"
@@ -72,6 +75,10 @@ module Invidious::Routes::Watch
     end
 
     if nojs
+      # Restricted mode: no following pages or replies, see
+      # `RestrictedMode::VIDEO_COMMENTS_CONTINUATION_ROUTES`
+      hide_continuations = !Invidious::RestrictedMode.approval(env).nil?
+
       if preferences
         source = preferences.comments[0]
         # 2026-10-18 TODO: Make a mechanism to remove unused
@@ -88,10 +95,10 @@ module Invidious::Routes::Watch
         end
 
         if source == "youtube"
-          comment_html = JSON.parse(Comments.fetch_youtube(id, nil, "html", locale, preferences.thin_mode, region))["contentHtml"]
+          comment_html = JSON.parse(Comments.fetch_youtube(id, nil, "html", locale, preferences.thin_mode, region, hide_continuations: hide_continuations))["contentHtml"]
         end
       else
-        comment_html = JSON.parse(Comments.fetch_youtube(id, nil, "html", locale, preferences.thin_mode, region))["contentHtml"]
+        comment_html = JSON.parse(Comments.fetch_youtube(id, nil, "html", locale, preferences.thin_mode, region, hide_continuations: hide_continuations))["contentHtml"]
       end
 
       comment_html ||= ""

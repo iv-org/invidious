@@ -34,7 +34,9 @@
 </div>
 
 <div class="h-box">
+    <% if Invidious::Descriptions.visible?(env) %>
     <div id="descriptionWrapper"><p><span style="white-space:pre-wrap"><%= channel.description_html %></span></p></div>
+    <% end %>
 </div>
 
 <div class="pure-g h-box">

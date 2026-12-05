@@ -36,6 +36,10 @@ module Invidious::Routes::Channels
       end
       items = items.select(SearchPlaylist)
       items.each(&.author = "")
+
+      # Restricted mode: YouTube playlists are refused, see
+      # `RestrictedMode.hide_youtube_playlists`
+      items = Invidious::RestrictedMode.hide_youtube_playlists(items, Invidious::RestrictedMode.approval(env))
     else
       # Fetch items and continuation token
       if channel.is_age_gated
@@ -58,6 +62,9 @@ module Invidious::Routes::Channels
         )
       end
     end
+
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
 
     selected_tab = Frontend::ChannelPage::TabsAvailable::Videos
     templated "channel"
@@ -94,6 +101,9 @@ module Invidious::Routes::Channels
       )
     end
 
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
+
     selected_tab = Frontend::ChannelPage::TabsAvailable::Shorts
     templated "channel"
   end
@@ -128,6 +138,9 @@ module Invidious::Routes::Channels
         channel, continuation: continuation, sort_by: sort_by
       )
     end
+
+    # Restricted mode: no following pages, see `RestrictedMode::CHANNEL_CONTINUATION_ROUTES`
+    next_continuation = Invidious::RestrictedMode.hide_continuation(next_continuation, Invidious::RestrictedMode.approval(env))
 
     selected_tab = Frontend::ChannelPage::TabsAvailable::Streams
     templated "channel"
@@ -271,7 +284,9 @@ module Invidious::Routes::Channels
     sort_options = [] of String
 
     begin
-      items = JSON.parse(Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, "json", thin_mode))
+      approval = Invidious::RestrictedMode.approval(env)
+      items = JSON.parse(Invidious::Channels::Community.fetch_channel_community(ucid, continuation, locale, "json", thin_mode,
+        hide_continuations: !approval.nil?, approval: approval))
     rescue ex : InfoException
       env.response.status_code = 500
       error_message = ex.message
@@ -302,23 +317,40 @@ module Invidious::Routes::Channels
     nojs ||= "0"
     nojs = nojs == "1"
 
-    if !ucid.nil?
+    # Restricted mode: the attachments are filtered, see
+    # `RestrictedMode.filter_post_attachments`
+    approval = Invidious::RestrictedMode.approval(env)
+
+    if approval
+      # Restricted mode: the channel was sent by the client (`check`
+      # refuses a request without it). The post is checked before it is
+      # served, see `RestrictedMode.post_attributed?`, and the page that
+      # was checked is the one served.
       ucid = ucid.to_s
-      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+      items = Invidious::Channels::Community.fetch_channel_community_post_items(ucid, id)
+      if !Invidious::RestrictedMode.post_attributed?(items, ucid, id)
+        return Invidious::RestrictedMode.denied_body(env)
+      end
+      post_response = Invidious::Channels::Community.extract_channel_community_post(items, ucid: ucid, locale: locale,
+        format: "json", thin_mode: thin_mode, approval: approval)
+    elsif !ucid.nil?
+      ucid = ucid.to_s
+      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode, approval: approval)
     else
       # resolve the url to get the author's UCID
       response = YoutubeAPI.resolve_url("https://www.youtube.com/post/#{id}")
       return Errors.error_template(400, "Invalid post ID") if response["error"]?
 
       ucid = Invidious::Channels::Community.decode_ucid_from_post_protobuf(response.dig("endpoint", "browseEndpoint", "params").as_s)
-      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode)
+      post_response = Invidious::Channels::Community.fetch_channel_community_post(ucid, id, locale, "json", thin_mode, approval: approval)
     end
 
     post_response = JSON.parse(post_response)
 
     if nojs
       comments = Comments.fetch_community_post_comments(ucid, id)
-      comment_html = JSON.parse(Comments.parse_youtube(id, comments, "html", locale, thin_mode, is_post: true))["contentHtml"]
+      comment_html = JSON.parse(Comments.parse_youtube(id, comments, "html", locale, thin_mode, is_post: true,
+        hide_continuations: !Invidious::RestrictedMode.approval(env).nil?))["contentHtml"]
     end
     templated "post"
   end

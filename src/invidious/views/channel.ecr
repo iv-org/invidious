@@ -1,6 +1,7 @@
 <%-
   ucid = channel.ucid
   author = HTML.escape(channel.author)
+  channel_description = Invidious::Descriptions.visible?(env) ? HTML.escape(channel.description) : ""
   channel_profile_pic = URI.parse(channel.author_thumbnail).request_target
 
   relative_url =
@@ -30,16 +31,16 @@
 
 <% content_for "header" do %>
 <%- if selected_tab.videos? -%>
-<meta name="description" content="<%= channel.description %>">
+<meta name="description" content="<%= channel_description %>">
 <meta property="og:site_name" content="Invidious">
 <meta property="og:url" content="<%= HOST_URL %>/channel/<%= ucid %>">
 <meta property="og:title" content="<%= author %>">
 <meta property="og:image" content="<%= HOST_URL %>/ggpht<%= channel_profile_pic %>">
-<meta property="og:description" content="<%= channel.description %>">
+<meta property="og:description" content="<%= channel_description %>">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:url" content="<%= HOST_URL %>/channel/<%= ucid %>">
 <meta name="twitter:title" content="<%= author %>">
-<meta name="twitter:description" content="<%= channel.description %>">
+<meta name="twitter:description" content="<%= channel_description %>">
 <meta name="twitter:image" content="<%= HOST_URL %>/ggpht<%= channel_profile_pic %>">
 <link rel="alternate" type="application/rss+xml" title="RSS" href="/feed/channel/<%= ucid %>" />
 <%- end -%>

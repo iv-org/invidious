@@ -78,6 +78,14 @@ module Invidious::Routes::Login
           return Errors.error_template(400, "Registration has been disabled by administrator.")
         end
 
+        # Administrator accounts decide what everyone else can see
+        # (restricted mode, descriptions, ...): they must never be claimable
+        # through registration, whatever these settings currently are (they
+        # can be changed afterwards). Same matching as `admin?`.
+        if Invidious::RestrictedMode.admin_email?(email)
+          return Errors.error_template(403, "restricted_mode_admin_registration")
+        end
+
         if password.empty?
           return Errors.error_template(401, "Password cannot be empty")
         end

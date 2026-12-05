@@ -182,27 +182,35 @@
                 <input name="thin_mode" id="thin_mode" type="checkbox" <% if preferences.thin_mode %>checked<% end %>>
             </div>
 
-            <% if env.get?("user") %>
-                <% feed_options = {"", "Popular", "Trending", "Subscriptions", "Playlists"} %>
-            <% else %>
-                <% feed_options = {"", "Popular", "Trending"} %>
-            <% end %>
+            <%
+                # Build feed options based on enabled pages.
+                # The empty string represents the search page (or "none").
+                feed_options = [""] of String
+                feed_options << "Popular" if Invidious::RestrictedMode.page_available?(env, "popular")
+                feed_options << "Trending" if Invidious::RestrictedMode.page_available?(env, "trending")
+                if env.get?("user")
+                    feed_options << "Subscriptions"
+                    feed_options << "Playlists"
+                end
+                # Independent of the available pages, see Frontend::FeedOptions
+                feed_slots = Invidious::Frontend::FeedOptions.slot_count(!env.get?("user").nil?)
+            %>
 
             <div class="pure-control-group">
                 <label for="default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
                 <select name="default_home" id="default_home">
-                    <% feed_options.each do |option| %>
-                        <option value="<%= option %>" <% if preferences.default_home == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "Search" : option) %></option>
+                    <% Invidious::Frontend::FeedOptions.choices(feed_options, preferences.default_home).each do |option, available| %>
+                        <option value="<%= option %>" <% if preferences.default_home == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "Search") %></option>
                     <% end %>
                 </select>
             </div>
 
             <div class="pure-control-group">
                 <label for="feed_menu"><%= I18n.translate(locale, "preferences_feed_menu_label") %></label>
-                <% (feed_options.size - 1).times do |index| %>
+                <% feed_slots.times do |index| %>
                     <select name="feed_menu[<%= index %>]" id="feed_menu[<%= index %>]">
-                        <% feed_options.each do |option| %>
-                            <option value="<%= option %>" <% if preferences.feed_menu[index]? == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "Search" : option) %></option>
+                        <% Invidious::Frontend::FeedOptions.choices(feed_options, preferences.feed_menu[index]?).each do |option, available| %>
+                            <option value="<%= option %>" <% if preferences.feed_menu[index]? == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "Search") %></option>
                         <% end %>
                     </select>
                 <% end %>
@@ -283,24 +291,24 @@
                 <% end %>
             <% end %>
 
-            <% if env.get?("user") && CONFIG.admins.includes? env.get?("user").as(Invidious::User).email %>
+            <% if Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User)) %>
                 <legend><%= I18n.translate(locale, "preferences_category_admin") %></legend>
 
                 <div class="pure-control-group">
                     <label for="admin_default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
                     <select name="admin_default_home" id="admin_default_home">
-                        <% feed_options.each do |option| %>
-                            <option value="<%= option %>" <% if CONFIG.default_user_preferences.default_home == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "none" : option) %></option>
+                        <% Invidious::Frontend::FeedOptions.choices(feed_options, CONFIG.default_user_preferences.default_home).each do |option, available| %>
+                            <option value="<%= option %>" <% if CONFIG.default_user_preferences.default_home == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "none") %></option>
                         <% end %>
                     </select>
                 </div>
 
                 <div class="pure-control-group">
                     <label for="admin_feed_menu"><%= I18n.translate(locale, "preferences_feed_menu_label") %></label>
-                    <% (feed_options.size - 1).times do |index| %>
+                    <% feed_slots.times do |index| %>
                         <select name="admin_feed_menu[<%= index %>]" id="admin_feed_menu[<%= index %>]">
-                            <% feed_options.each do |option| %>
-                                <option value="<%= option %>" <% if CONFIG.default_user_preferences.feed_menu[index]? == option %> selected <% end %>><%= I18n.translate(locale, option.blank? ? "none" : option) %></option>
+                            <% Invidious::Frontend::FeedOptions.choices(feed_options, CONFIG.default_user_preferences.feed_menu[index]?).each do |option, available| %>
+                                <option value="<%= option %>" <% if CONFIG.default_user_preferences.feed_menu[index]? == option %> selected <% end %>><%= Invidious::Frontend::FeedOptions.label(locale, option, available, "none") %></option>
                             <% end %>
                         </select>
                     <% end %>
@@ -308,9 +316,34 @@
 
                 <div class="pure-control-group">
                     <label for="popular_enabled"><%= I18n.translate(locale, "Popular enabled: ") %></label>
-                    <input name="popular_enabled" id="popular_enabled" type="checkbox" <% if CONFIG.popular_enabled %>checked<% end %>>
+                    <input name="popular_enabled" id="popular_enabled" type="checkbox" <% if CONFIG.page_enabled?("popular") %>checked<% end %>>
                 </div>
 
+                <div class="pure-control-group">
+                    <label for="trending_enabled"><%= I18n.translate(locale, "preferences_trending_enabled_label") %></label>
+                    <input name="trending_enabled" id="trending_enabled" type="checkbox" <% if CONFIG.page_enabled?("trending") %>checked<% end %>>
+                </div>
+
+                <div class="pure-control-group">
+                    <label for="search_enabled"><%= I18n.translate(locale, "preferences_search_enabled_label") %></label>
+                    <input name="search_enabled" id="search_enabled" type="checkbox" <% if CONFIG.page_enabled?("search") %>checked<% end %>>
+                </div>
+
+                <div class="pure-control-group">
+                    <label for="descriptions_enabled"><%= I18n.translate(locale, "preferences_descriptions_enabled_label") %></label>
+                    <% if descriptions_read_only %>
+                    <input id="descriptions_enabled" type="checkbox" disabled <% if descriptions_state.try &.value %>checked<% end %>>
+                    <span class="preference-description" id="descriptions_enabled_read_only"><%= I18n.translate(locale, descriptions_read_only) %></span>
+                    <% else %>
+                    <%# Own form (`descriptions_policy`, after this one): saved alone, with its button %>
+                    <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" form="descriptions_policy" <% if descriptions_state.try &.value %>checked<% end %>>
+                    <button type="submit" form="descriptions_policy" id="descriptions_save" class="pure-button"><%= I18n.translate(locale, "preferences_descriptions_save") %></button>
+                    <% end %>
+                    <% if descriptions_notice = descriptions_state.try { |state| Invidious::Descriptions::Store.notice(state) } %>
+                    <span class="preference-description" id="descriptions_enabled_unavailable"><%= I18n.translate(locale, descriptions_notice) %></span>
+                    <% end %>
+                    <span class="preference-description"><%= I18n.translate(locale, "preferences_descriptions_enabled_description") %></span>
+                </div>
 
                 <div class="pure-control-group">
                     <label for="captcha_enabled"><%= I18n.translate(locale, "CAPTCHA enabled: ") %></label>
@@ -379,4 +412,10 @@
             </div>
         </fieldset>
     </form>
+    <% if descriptions_csrf_token && !descriptions_read_only %>
+    <form id="descriptions_policy" action="/preferences/descriptions?referer=<%= URI.encode_www_form(referer) %>" method="post">
+        <input type="hidden" name="<%= Invidious::Descriptions::Policy::MARKER %>" value="1">
+        <input type="hidden" name="<%= Invidious::Descriptions::Policy::CSRF_FIELD %>" value="<%= HTML.escape(descriptions_csrf_token.to_s) %>">
+    </form>
+    <% end %>
 </div>

@@ -320,12 +320,203 @@ https_only: false
 # -----------------------------
 
 ##
-## Enable/Disable the "Popular" tab on the main page.
+## Enable/Disable specific pages.
+##
+##  - popular: the "Popular" feed (/feed/popular, /api/v1/popular)
+##  - trending: the "Trending" feed (/feed/trending, /api/v1/trending)
+##  - search: YouTube search (/api/v1/search, suggestions, hashtags,
+##    and the YouTube results of /search and /add_playlist_items).
+##    When disabled, /search only searches the subscriptions and the
+##    playlists created by the logged in user (playlists saved from
+##    YouTube are not searched), up to page 500.
+##
+## Accepted values: true, false (for each key)
+## Default: trending: true, popular: true, search: true
+## (every page stays enabled, as before this option existed)
+##
+## The deprecated `popular_enabled` option is still honored when
+## `pages_enabled` doesn't set `popular`. If both are set, `pages_enabled`
+## takes precedence (a deprecation warning is printed on startup).
+##
+## Disabling pages does NOT enable restricted mode (see `restricted_mode`).
+##
+#pages_enabled:
+#  trending: true
+#  popular: true
+#  search: true
+
+##
+## Show the descriptions of YouTube videos, channels and playlists.
+##
+## When false, the server doesn't send these descriptions (nor the links
+## they contain) to anyone but the administrators (`admins`, matched
+## without regard to case): anonymous visitors, API clients and every
+## other account (e.g. a child's account) get none. This covers the watch
+## and embed pages (including their collapsed description, meta tags and
+## player data), channel pages, search results and other listings, the
+## API (`description` and `descriptionHtml` are kept, empty) and the RSS
+## feeds. Non-administrators can't turn it back on (preferences, cookies,
+## API and URL parameters have no effect on it).
+##
+## Administrators can change it in their preferences (its own form and
+## "Save this setting" button, next to the Search setting). Their value is
+## stored in the database (table `descriptions_setting`, created by
+## check_tables, by `invidious --migrate` or by config/sql/
+## descriptions_setting.sql), so it works the same whether the
+## configuration is this file, INVIDIOUS_CONFIG_FILE or inline
+## INVIDIOUS_CONFIG (as in docker-compose.yml): it is kept across restarts
+## and every process and container that uses the same database applies it
+## on its next request. Nothing is written to the configuration.
+##
+## Which value applies (highest first):
+## 1. INVIDIOUS_DESCRIPTIONS_ENABLED, whatever its value (false included):
+##    it always wins and the preferences show it read-only;
+## 2. the value saved by an administrator in the preferences;
+## 3. this setting (file or inline configuration), or its default, only
+##    as long as no administrator saved a value.
+## If the database can't be read, the descriptions are only sent to the
+## administrators until it can.
+##
+## The other administrator settings of the preferences (pages_enabled,
+## captcha_enabled, login_enabled, registration_enabled,
+## statistics_enabled, modified_source_code_url and the default home and
+## feed menu of default_user_preferences) are saved as follows:
+## - the settings set by an INVIDIOUS_<SETTING> environment variable, and
+##   all of them when the configuration is passed in INVIDIOUS_CONFIG, are
+##   only changed in the running process (they are never written);
+## - the others are written, only the keys that changed, in place, to the
+##   file the configuration was loaded from (this file, or
+##   INVIDIOUS_CONFIG_FILE): comments and other settings are kept, nothing
+##   else is added (in particular no value of an environment variable);
+##   the file is replaced atomically (temporary file in the same directory,
+##   then renamed) under a lock of its directory, then the change applies;
+##   if that fails, nothing is changed. The file and its directory must be
+##   writable by Invidious: with Docker, mount the directory, not the file
+##   alone (a mounted file can't be replaced, the save then fails). They
+##   are only changed in the process that saved them until the others
+##   restart; a network file system is not supported for the lock.
+##
+## The `admins` emails can't be registered (whatever this setting is):
+## create an administrator's account before adding it to `admins`.
+##
+## It is independent of restricted mode and of the other page settings.
+##
+## This is an application level setting, not a device or network filter:
+## it can't hide descriptions shown by YouTube itself or by other
+## instances. It only applies to the descriptions themselves: titles,
+## comments, community posts, chapters, keywords, playlists created on this
+## instance and other content aren't changed.
 ##
 ## Accepted values: true, false
 ## Default: true
 ##
-#popular_enabled: true
+#descriptions_enabled: true
+
+##
+## Restricted ("family") mode.
+##
+## Explicit opt-in. When enabled, every user that is not listed in
+## `admins` (this includes anonymous visitors and API clients) can only
+## browse, search and watch the approved channels:
+##
+##  - the channel IDs listed in `allowed_channels`, and
+##  - only if `admin_subscriptions` is set to true, the channels the
+##    `admins` accounts are subscribed to (log in with an administrator
+##    account and use the usual subscribe button, subscription manager or
+##    import). Disabled by default: any subscription of an administrator,
+##    including accidental ones, would then be approved.
+##
+## Administrators are not restricted (`admins` is matched without regard
+## to case). Other accounts (e.g. a child's account) can not change the
+## approved set.
+##
+## The channels of `allowed_channels` are added to the channel refresh on
+## startup, so that their videos are fetched (needs `channel_threads` > 0)
+## and can be found by the local search.
+##
+## While enabled, for restricted users:
+##
+##  - every route has an explicit policy; requests to a route without one
+##    are refused (403),
+##  - videos (watch, embed, API, captions, comments, DASH manifest,
+##    thumbnails, storyboards, /latest_version, downloads, companion
+##    endpoints reached through the built-in /companion proxy) and channels (pages, API, RSS, posts) that
+##    are not approved are refused (403); a video whose channel can't be
+##    determined is refused,
+##  - popular, trending, YouTube search, search suggestions, hashtags,
+##    YouTube playlists, mixes, channel playlist/podcast/release/course/
+##    show/channel tabs, URL resolution, the cross-instance redirect, the
+##    notification stream and data imports are refused, even when the
+##    corresponding pages are enabled,
+##  - community posts are only shown when YouTube attributes them to the
+##    approved channel given in the link (`ucid`),
+##  - only the first page is available where the following pages are
+##    reached with a YouTube cursor (`continuation` parameter): the channel
+##    tabs (home, videos, shorts, streams), the community/posts tab, the
+##    comments of a video and the comments of a community post. No "load
+##    more" link is offered there, comment replies are not available (they
+##    are loaded with a cursor too), and a request that carries a
+##    `continuation` parameter is refused (403), whatever its value, as on
+##    any other channel route that reads it. These cursors are opaque: this
+##    instance can not tell which channel or video they lead to,
+##  - /search only searches the approved channels (locally, up to page
+##    500); recommendations,
+##    subscription feeds, notifications and playlists created on this
+##    instance only list approved channels,
+##  - subscribing and adding videos to playlists is limited to approved
+##    channels, and registering an account named after an administrator is
+##    refused.
+##
+## Limits (restricted mode is an application level control, not a network
+## filter):
+##
+##  - it does not block access to YouTube or to other instances,
+##  - companion requests through the built-in proxy are only forwarded when
+##    their path is canonical (no percent encoding, dot or empty segments)
+##    and the video ID parameter is unambiguous (single, unencoded name;
+##    downloads must be URL-encoded forms),
+##  - media proxies that are not tied to a video ID are passed through:
+##    avatars and other images (/ggpht/, /s_p/, /pl_c/, ...), and already
+##    signed stream URLs (/videoplayback, /companion/videoplayback, HLS
+##    manifests),
+##  - the first view of the thumbnail of a video that isn't stored locally
+##    fetches the video metadata to find its channel (then cached),
+##  - when browsers reach Invidious companion directly (`public_url` set,
+##    i.e. not the built-in proxy), Invidious never sees those requests.
+##    Invidious refuses to start in that case unless
+##    `companion_verify_requests` is true. Only set it once companion runs
+##    with request verification enabled (SERVER_VERIFY_REQUESTS=true; it is
+##    disabled by default in companion), so that companion only serves the
+##    videos Invidious signed a `check` parameter for on the pages it
+##    allowed. Invidious can't verify this setting,
+##  - companion must not be reachable by users other than through
+##    Invidious (or with request verification enabled),
+##  - restricted users can not page past the first page of the channel
+##    tabs, community posts and comments, nor read comment replies (see
+##    above): older videos of an approved channel are only reachable
+##    through /search, which pages through the videos stored locally.
+##
+## Accepted values:
+##   enabled: true, false (default: false)
+##   allowed_channels: list of channel IDs (UC + 22 characters)
+##   admin_subscriptions: true, false (default: false)
+##   companion_verify_requests: true, false (default: false)
+##
+## Invalid channel IDs prevent Invidious from starting.
+##
+## Example:
+##
+##   admins: ["parent"]
+##   registration_enabled: false
+##   restricted_mode:
+##     enabled: true
+##     allowed_channels: ["UC4QobU6STFB0P71PMvOGN5A"]
+##
+#restricted_mode:
+#  enabled: false
+#  allowed_channels: []
+#  admin_subscriptions: false
+#  companion_verify_requests: false
 
 ##
 ## Enable/Disable statstics (available at /api/v1/stats).
@@ -388,7 +579,8 @@ https_only: false
 ## in addition to the usual user preferences.
 ##
 ## Server-wide settings:
-##   - popular_enabled
+##   - pages_enabled (popular, trending, search)
+##   - descriptions_enabled
 ##   - captcha_enabled
 ##   - login_enabled
 ##   - registration_enabled

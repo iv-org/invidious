@@ -102,9 +102,11 @@
     </div>
 </div>
 
+<%- if !playlist.is_a?(Playlist) || Invidious::Descriptions.visible?(env) -%>
 <div class="h-box">
     <div id="descriptionWrapper"><%= playlist.description_html %></div>
 </div>
+<%- end -%>
 
 <div class="h-box">
     <hr>

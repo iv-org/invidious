@@ -28,6 +28,11 @@ class Kemal::RouteHandler
   private def process_request(context)
     raise Kemal::Exceptions::RouteNotFound.new(context) unless context.route_found?
     return if context.response.closed?
+    # The request was refused by `before_all` (disabled page, restricted
+    # mode). `closed?` isn't enough: once the compression handler wrapped
+    # the output, it stays false after `halt`, and the route handler (and
+    # its side effects) would still run.
+    return if context.get?("halted_status")
     content = context.route.handler.call(context)
 
     if !Kemal.config.error_handlers.empty? && Kemal.config.error_handlers.has_key?(context.response.status_code) && exclude_match?(context)

@@ -13,6 +13,20 @@ module Invidious::Routes::BeforeAll
 
   private COMPANION_CSP = CompanionCSP.new
 
+  # Routes that don't need the user session (mostly media proxies)
+  private MEDIA_ROUTES = {
+    "/sb/",
+    "/vi/",
+    "/s_p/",
+    "/yts/",
+    "/ggpht/",
+    "/api/manifest/",
+    "/videoplayback",
+    "/latest_version",
+    "/download",
+    "/companion/",
+  }
+
   def self.handle(env)
     preferences = Preferences.from_json("{}")
 
@@ -69,18 +83,10 @@ module Invidious::Routes::BeforeAll
       env.response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     end
 
-    return if {
-                "/sb/",
-                "/vi/",
-                "/s_p/",
-                "/yts/",
-                "/ggpht/",
-                "/api/manifest/",
-                "/videoplayback",
-                "/latest_version",
-                "/download",
-                "/companion/",
-              }.any? { |r| env.request.resource.starts_with? r }
+    if MEDIA_ROUTES.any? { |r| env.request.resource.starts_with? r }
+      check_media_route(env)
+      return
+    end
 
     if env.request.cookies.has_key? "SID"
       sid = env.request.cookies["SID"].value
@@ -119,6 +125,8 @@ module Invidious::Routes::BeforeAll
     preferences.locale = locale
     env.set "preferences", preferences
 
+    path = env.request.path
+
     # Allow media resources to be loaded from google servers
     # TODO: check if *.youtube.com can be removed
     #
@@ -134,7 +142,7 @@ module Invidious::Routes::BeforeAll
       env.response.headers["Content-Security-Policy"] = env.response.headers["Content-Security-Policy"].gsub("media-src", "media-src https://*.googlevideo.com:443 https://*.youtube.com:443")
     end
 
-    current_page = env.request.path
+    current_page = path
     if env.request.query
       query = HTTP::Params.parse(env.request.query.not_nil!)
 
@@ -146,5 +154,53 @@ module Invidious::Routes::BeforeAll
     end
 
     env.set "current_page", URI.encode_www_form(current_page)
+
+    page_key = case path
+               when "/feed/popular", "/api/v1/popular"
+                 "popular"
+               when "/feed/trending", "/api/v1/trending"
+                 "trending"
+               when "/api/v1/search", "/api/v1/search/suggestions"
+                 "search"
+               when .starts_with?("/api/v1/hashtag/")
+                 "search"
+               when "/search", "/results"
+                 # Handled by the search route (subscription-only mode when search disabled)
+                 nil
+               when .starts_with?("/hashtag/")
+                 "search"
+               else
+                 nil
+               end
+
+    if page_key && !CONFIG.page_enabled?(page_key)
+      if path.starts_with?("/api/")
+        env.response.content_type = "application/json"
+        env.set "halted_body", {error: "Administrator has disabled this endpoint."}.to_json
+      else
+        env.set "halted_body", Errors.error_template_helper(env, 403, "#{page_key}_page_disabled")
+        env.response.content_type = "text/html"
+      end
+
+      env.set "halted_status", 403
+      return
+    end
+
+    # Restricted ("family") mode: only channels approved by an
+    # administrator can be browsed, searched and watched.
+    Invidious::RestrictedMode.check(env) { env.get?("user").try &.as(User) }
+  end
+
+  # Media routes skip the session lookup above for performance reasons.
+  # In restricted mode, the ones that are bound to a video ID still need
+  # to be checked (administrators are exempt, hence the session lookup,
+  # which only happens for the requests that are checked).
+  private def check_media_route(env) : Bool
+    return Invidious::RestrictedMode.check(env) do
+      sid = env.request.cookies["SID"]?.try &.value
+      if sid && !sid.starts_with?("v1:")
+        Database::SessionIDs.select_email(sid).try { |email| Database::Users.select(email: email) }
+      end
+    end
   end
 end
