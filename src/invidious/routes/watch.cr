@@ -132,12 +132,19 @@ module Invidious::Routes::Watch
     # the SABR player can play the video, as it fetches the streams itself.
     # Raw requests need a backend stream, they are handled below.
     if video.no_backend_streams? && params.quality != "sabr" && !params.raw && !CONFIG.disabled?("dash")
-      env.params.query.delete_all("quality")
-      env.params.query["quality"] = "sabr"
-      # `listen` was removed from the query above: keep the resolved choice, so an
-      # explicit listen=0 still overrides an audio-only preference
-      env.params.query["listen"] = params.listen ? "1" : "0"
-      return env.redirect "/watch?#{env.params.query}"
+      # With Invidious companion, a missing stream is a failed companion request
+      # (e.g. a timeout): render the SABR player without changing the URL, so a
+      # reload tries companion and the chosen player again.
+      if CONFIG.invidious_companion.present?
+        params.quality = "sabr"
+      else
+        env.params.query.delete_all("quality")
+        env.params.query["quality"] = "sabr"
+        # `listen` was removed from the query above: keep the resolved choice, so an
+        # explicit listen=0 still overrides an audio-only preference
+        env.params.query["listen"] = params.listen ? "1" : "0"
+        return env.redirect "/watch?#{env.params.query}"
+      end
     end
 
     # Videos that are a premiere do not have audio streams.

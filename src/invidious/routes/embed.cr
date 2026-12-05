@@ -179,11 +179,18 @@ module Invidious::Routes::Embed
     # the SABR player can play the video, as it fetches the streams itself.
     # Raw requests need a backend stream, they are handled below.
     if video.no_backend_streams? && params.quality != "sabr" && !params.raw && !CONFIG.disabled?("dash")
-      env.params.query.delete_all("quality")
-      env.params.query["quality"] = "sabr"
-      # `playlist` was consumed above: keep the rest of the series
-      env.params.query["playlist"] = video_series.join(",") if video_series
-      return env.redirect "/embed/#{id}?#{env.params.query}"
+      # With Invidious companion, a missing stream is a failed companion request
+      # (e.g. a timeout): render the SABR player without changing the URL, so a
+      # reload tries companion and the chosen player again.
+      if CONFIG.invidious_companion.present?
+        params.quality = "sabr"
+      else
+        env.params.query.delete_all("quality")
+        env.params.query["quality"] = "sabr"
+        # `playlist` was consumed above: keep the rest of the series
+        env.params.query["playlist"] = video_series.join(",") if video_series
+        return env.redirect "/embed/#{id}?#{env.params.query}"
+      end
     end
 
     if audio_streams.empty? && !video.live_now && video.reason.nil?
