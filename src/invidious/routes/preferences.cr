@@ -22,15 +22,14 @@ module Invidious::Routes::PreferencesRoute
     locale = env.get("preferences").as(Preferences).locale
     referer = get_referer(env)
 
-    # `descriptions_enabled` (instance-wide), before anything else is
-    # changed: a refused or failed change leaves everything as it was
+    # `descriptions_enabled` (instance-wide), decided before anything else
+    # is changed: a refused change leaves everything as it was
     policy = Invidious::Descriptions::Policy.apply(
       env.params.body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
     case policy
     when .forbidden?     then return Errors.error_template(403, "preferences_descriptions_forbidden")
     when .invalid_token? then return Errors.error_template(403, "preferences_descriptions_invalid_token")
     when .read_only?     then return Errors.error_template(409, Invidious::Descriptions::Store.read_only_reason || "preferences_descriptions_read_only_unwritable")
-    when .failed?        then return Errors.error_template(500, "preferences_descriptions_save_failed")
     end
 
     video_loop = env.params.body["video_loop"]?.try &.as(String)
@@ -210,50 +209,24 @@ module Invidious::Routes::PreferencesRoute
 
     if user = env.get? "user"
       user = user.as(User)
+
+      # The instance settings of the administrator section (`admins` is
+      # matched without regard to case, as everywhere else): written to the
+      # configuration file, then applied, before anything else is saved; on
+      # failure nothing is changed. See `Invidious::AdminSettings`.
+      if Invidious::RestrictedMode.admin?(user)
+        admin_settings = Invidious::AdminSettings::Values.from_form(env.params.body, CONFIG,
+          descriptions_enabled: policy.change? ? Invidious::Descriptions::Policy.wanted(env.params.body) : nil)
+        begin
+          Invidious::AdminSettings.save(admin_settings)
+        rescue ex : Invidious::AdminSettings::Error
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_settings_save_failed")
+        end
+      end
+
       user.preferences = preferences
       Invidious::Database::Users.update_preferences(user)
-
-      # `admins` is matched without regard to case, as everywhere else
-      if Invidious::RestrictedMode.admin?(user)
-        CONFIG.default_user_preferences.default_home = env.params.body["admin_default_home"]?.try &.as(String) || CONFIG.default_user_preferences.default_home
-
-        admin_feed_menu = [] of String
-        4.times do |index|
-          option = env.params.body["admin_feed_menu[#{index}]"]?.try &.as(String) || ""
-          if !option.empty?
-            admin_feed_menu << option
-          end
-        end
-        CONFIG.default_user_preferences.feed_menu = admin_feed_menu
-
-        CONFIG.pages_enabled = PagesEnabled.new(
-          popular: (env.params.body["popular_enabled"]?.try &.as(String) || "off") == "on",
-          trending: (env.params.body["trending_enabled"]?.try &.as(String) || "off") == "on",
-          search: (env.params.body["search_enabled"]?.try &.as(String) || "off") == "on",
-        )
-
-        # `descriptions_enabled` was saved above (`Descriptions::Policy`)
-
-        captcha_enabled = env.params.body["captcha_enabled"]?.try &.as(String)
-        captcha_enabled ||= "off"
-        CONFIG.captcha_enabled = captcha_enabled == "on"
-
-        login_enabled = env.params.body["login_enabled"]?.try &.as(String)
-        login_enabled ||= "off"
-        CONFIG.login_enabled = login_enabled == "on"
-
-        registration_enabled = env.params.body["registration_enabled"]?.try &.as(String)
-        registration_enabled ||= "off"
-        CONFIG.registration_enabled = registration_enabled == "on"
-
-        statistics_enabled = env.params.body["statistics_enabled"]?.try &.as(String)
-        statistics_enabled ||= "off"
-        CONFIG.statistics_enabled = statistics_enabled == "on"
-
-        CONFIG.modified_source_code_url = env.params.body["modified_source_code_url"]?.presence
-
-        File.write("config/config.yml", CONFIG.to_yaml)
-      end
     else
       host = env.get("header_x-forwarded-host")
       if alt = CONFIG.alternative_domains.index(host)

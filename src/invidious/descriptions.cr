@@ -1,3 +1,5 @@
+require "./admin_settings"
+
 # Instance-wide visibility of the descriptions of YouTube videos, channels
 # and playlists (`descriptions_enabled`, see `config/config.example.yml`).
 #
@@ -15,9 +17,15 @@
 module Invidious::Descriptions
   extend self
 
+  # Whether the descriptions are sent to everyone (current value of
+  # `descriptions_enabled`, see `Store.enabled?`)
+  def enabled?(config : Config = CONFIG) : Bool
+    Store.enabled?(config)
+  end
+
   # Whether the descriptions are sent to *user* (nil: anonymous)
   def visible_to?(user : Invidious::User?, config : Config = CONFIG) : Bool
-    return true if config.descriptions_enabled
+    return true if enabled?(config)
     return Invidious::RestrictedMode.admin?(user, config)
   end
 
@@ -27,7 +35,7 @@ module Invidious::Descriptions
   # who asks: it is marked private and not stored (shared caches and
   # proxies must not hand it to someone else).
   def visible?(env : HTTP::Server::Context) : Bool
-    return true if CONFIG.descriptions_enabled
+    return true if enabled?
     mark_private(env)
     return visible_to?(env.get?("user").try &.as(Invidious::User))
   end
@@ -46,7 +54,7 @@ module Invidious::Descriptions
   # or a background job), they are only sent when `descriptions_enabled`
   # is true.
   def visible? : Bool
-    return true if CONFIG.descriptions_enabled
+    return true if enabled?
     env = Fiber.current.invidious_request
     return false if env.nil?
     return visible?(env)
@@ -92,120 +100,88 @@ module Invidious::Descriptions
   end
 end
 
-# Where `descriptions_enabled` is persisted when an administrator changes it:
-# the file the configuration was loaded from (`INVIDIOUS_CONFIG_FILE`, or
-# `config/config.yml`). Only the top-level `descriptions_enabled` line of
-# that file is written (atomically), nothing else of it is changed.
+# The current value of `descriptions_enabled`, and whether the
+# administrators can change it from their preferences.
 #
-# It can't be changed from the preferences when the setting wouldn't
-# survive a restart: configuration passed inline (`INVIDIOUS_CONFIG`), the
-# setting overridden by `INVIDIOUS_DESCRIPTIONS_ENABLED`, or a file (or its
-# directory) that can't be written.
+# The value is read for each request from its source (see
+# `Invidious::AdminSettings` for the precedence):
+# - the `INVIDIOUS_DESCRIPTIONS_ENABLED` environment variable, or the
+#   inline configuration (`INVIDIOUS_CONFIG`): the value loaded at startup;
+# - the configuration file otherwise: the value currently in the file, so
+#   that every process that loads the same file (other workers, other
+#   containers mounting the same directory) applies an administrator's
+#   change on its next request, not only the process that saved it. The file
+#   is only read again when it changes (`stat`: file, size, modification
+#   time; it is replaced atomically by `AdminSettings.save`). If it can't be
+#   read or loaded, the descriptions are only sent to the administrators
+#   (fails closed) until it can.
+#
+# It can't be changed from the preferences when the change wouldn't survive
+# a restart: configuration passed inline, the setting overridden by
+# `INVIDIOUS_DESCRIPTIONS_ENABLED`, or a file (or its directory) that can't
+# be written.
 module Invidious::Descriptions::Store
   extend self
 
   KEY = "descriptions_enabled"
 
-  # Top-level line of the setting (not indented, not commented)
-  private LINE = /(?m)^descriptions_enabled[ \t]*:[^\r\n]*/
+  # The value read from the file, for the file state *info*
+  private record Cached, path : String, info : File::Info, value : Bool
 
-  class Error < Exception
+  @@cached : Cached? = nil
+
+  # The current value of `descriptions_enabled`. *config*: the process
+  # configuration (value of the environment variable or of the inline
+  # configuration).
+  def enabled?(config : Config = CONFIG) : Bool
+    path = AdminSettings.path
+    return config.descriptions_enabled if path.nil? || AdminSettings.env_override?(KEY)
+
+    info = File.info?(path)
+    return false if info.nil?
+    if (cached = @@cached) && same_state?(cached, path, info)
+      return cached.value
+    end
+    return read(path)
   end
 
-  @@path : String? = nil
-  @@static_reason : String? = nil
-  @@mutex = Mutex.new
-
-  # Called by `Config.load`. *path*: the configuration file (nil when the
-  # configuration is passed inline).
-  def configure(path : String?, *, inline : Bool, env_override : Bool) : Nil
-    @@path = path
-    @@static_reason = if inline
-                        "preferences_descriptions_read_only_inline"
-                      elsif env_override
-                        "preferences_descriptions_read_only_env"
-                      elsif path.nil?
-                        "preferences_descriptions_read_only_unwritable"
-                      end
+  private def same_state?(cached : Cached, path : String, info : File::Info) : Bool
+    cached.path == path && cached.info.same_file?(info) &&
+      cached.info.size == info.size && cached.info.modification_time == info.modification_time
   end
 
-  def path : String?
-    @@path
+  # Reads the file *path*, the value is remembered with the state of the
+  # file it was read from
+  private def read(path : String) : Bool
+    File.open(path) do |file|
+      info = file.info
+      value = begin
+        Config.from_yaml(file.gets_to_end).descriptions_enabled
+      rescue ex
+        {% if @top_level.has_constant?(:LOGGER) %}
+          LOGGER.error("descriptions_enabled: the configuration file can't be loaded (#{ex.class}), descriptions are only sent to the administrators")
+        {% end %}
+        false
+      end
+      @@cached = Cached.new(path, info, value)
+      return value
+    end
+  rescue File::Error | IO::Error
+    return false
+  end
+
+  # Forgets the value read from the file (tests)
+  def reset : Nil
+    @@cached = nil
   end
 
   # The translation key explaining why the setting can't be changed from
   # the preferences, nil when it can
   def read_only_reason : String?
-    return @@static_reason if @@static_reason
-    target = target_path
-    return "preferences_descriptions_read_only_unwritable" if target.nil?
-    return nil if File::Info.writable?(target) && File::Info.writable?(File.dirname(target))
-    return "preferences_descriptions_read_only_unwritable"
-  end
-
-  # The configuration file itself (symbolic links followed, the link is
-  # kept), nil if there is none
-  private def target_path : String?
-    path = @@path
-    return nil if path.nil?
-    return File.realpath(path)
-  rescue File::Error
+    return "preferences_descriptions_read_only_inline" if AdminSettings.inline?
+    return "preferences_descriptions_read_only_env" if AdminSettings.env_override?(KEY)
+    return "preferences_descriptions_read_only_unwritable" if !AdminSettings.writable?
     return nil
-  end
-
-  # *text* (configuration file contents) with the top-level setting set to
-  # *value*, everything else unchanged. Raises `Error` if the result
-  # wouldn't load to the same configuration with only this setting changed.
-  def update_text(text : String, value : Bool) : String
-    line = "#{KEY}: #{value}"
-    updated = text.gsub(LINE, line)
-    if updated == text && !text.matches?(LINE)
-      updated += "\n" if !updated.empty? && !updated.ends_with?("\n")
-      updated += line + "\n"
-    end
-
-    begin
-      expected = Config.from_yaml(text)
-      expected.descriptions_enabled = value
-      result = Config.from_yaml(updated)
-    rescue ex
-      raise Error.new("the configuration file can't be updated safely (#{ex.class})")
-    end
-    if result.descriptions_enabled != value || result.to_yaml != expected.to_yaml
-      raise Error.new("the configuration file can't be updated safely")
-    end
-    return updated
-  end
-
-  # Writes *value* to the configuration file, then (only once it is
-  # written) applies it to *config*. Raises `Error` on failure, *config*
-  # is then unchanged. Error messages don't contain the file contents.
-  def save(value : Bool, config : Config = CONFIG) : Nil
-    @@mutex.synchronize do
-      if reason = read_only_reason
-        raise Error.new("read-only (#{reason})")
-      end
-      target = target_path || raise Error.new("no configuration file")
-
-      text = File.read(target)
-      updated = update_text(text, value)
-      if updated != text
-        temp = File.join(File.dirname(target), ".#{File.basename(target)}.#{Random::Secure.hex(8)}.tmp")
-        begin
-          File.open(temp, "w", perm: File.info(target).permissions) do |file|
-            file.print(updated)
-            file.fsync
-          end
-          File.rename(temp, target)
-        rescue ex : File::Error | IO::Error
-          raise Error.new("the configuration file can't be written (#{ex.class})")
-        ensure
-          File.delete?(temp)
-        end
-      end
-
-      config.descriptions_enabled = value
-    end
   end
 end
 
@@ -215,8 +191,9 @@ end
 # Only considered when the form says it carries the setting (`MARKER`): an
 # older form, or any other preferences save, leaves it as it is (an absent
 # checkbox doesn't turn it off). Then it must come from an authenticated
-# administrator with a CSRF token of their session (`Tokens`), and it is
-# persisted before it applies (see `Store`).
+# administrator with a CSRF token of their session (`Tokens`). A change is
+# then saved with the other administrator settings, in a single write
+# (`AdminSettings.save`), and only applies once written.
 module Invidious::Descriptions::Policy
   extend self
 
@@ -226,15 +203,14 @@ module Invidious::Descriptions::Policy
 
   enum Outcome
     Absent       # the form doesn't carry the setting: unchanged
-    Unchanged    # same value
-    Saved        # persisted, then applied
+    Unchanged    # same value as the current one
+    Change       # to be saved (`.wanted`)
     Forbidden    # not an authenticated administrator
     InvalidToken # missing or wrong CSRF token
     ReadOnly     # can't survive a restart (see `Store.read_only_reason`)
-    Failed       # couldn't be persisted: unchanged
 
     def error? : Bool
-      forbidden? || invalid_token? || read_only? || failed?
+      forbidden? || invalid_token? || read_only?
     end
   end
 
@@ -243,6 +219,13 @@ module Invidious::Descriptions::Policy
     Invidious::Helpers::Tokens.generate_response(sid, {CSRF_SCOPE}, key, 2.hours)
   end
 
+  # The value the form *body* asks for
+  def wanted(body : HTTP::Params) : Bool
+    body[Store::KEY]? == "on"
+  end
+
+  # Decides what to do with the setting of the form *body*. Changes
+  # nothing.
   def apply(body : HTTP::Params, user : Invidious::User?, sid : String?, request : HTTP::Request,
             config : Config = CONFIG, key : String = HMAC_KEY) : Outcome
     return Outcome::Absent if !body.has_key?(MARKER)
@@ -254,19 +237,9 @@ module Invidious::Descriptions::Policy
       return Outcome::InvalidToken
     end
 
-    wanted = body[Store::KEY]? == "on"
-    return Outcome::Unchanged if wanted == config.descriptions_enabled
+    return Outcome::Unchanged if wanted(body) == Store.enabled?(config)
     return Outcome::ReadOnly if Store.read_only_reason
-
-    begin
-      Store.save(wanted, config)
-    rescue ex : Store::Error
-      {% if @top_level.has_constant?(:LOGGER) %}
-        LOGGER.error("descriptions_enabled: not saved, #{ex.message}")
-      {% end %}
-      return Outcome::Failed
-    end
-    return Outcome::Saved
+    return Outcome::Change
   end
 end
 

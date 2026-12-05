@@ -384,12 +384,13 @@ class Config
 
     config = Config.from_yaml(config_yaml)
 
-    # Where the administrators' `descriptions_enabled` changes are written
-    # (the file the configuration is loaded from), or why they can't be
-    Invidious::Descriptions::Store.configure(
-      ENV.has_key?(env_config_yaml) ? nil : config_file,
+    # Where the administrators' settings changes are written (the file the
+    # configuration is loaded from, except the settings set by environment
+    # variables), see `Invidious::AdminSettings`
+    Invidious::AdminSettings.configure(
+      config_file,
       inline: ENV.has_key?(env_config_yaml),
-      env_override: ENV.has_key?("INVIDIOUS_DESCRIPTIONS_ENABLED"),
+      env_overrides: Invidious::AdminSettings.env_overrides_from(ENV),
     )
 
     # Update config from env vars (upcased and prefixed with "INVIDIOUS_")

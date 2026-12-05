@@ -535,5 +535,5 @@
     "preferences_descriptions_read_only_unwritable": "Can't be changed here: the configuration file can't be written, a change wouldn't survive a restart. Change descriptions_enabled in the configuration file.",
     "preferences_descriptions_forbidden": "Only administrators can change this setting.",
     "preferences_descriptions_invalid_token": "The form has expired or is invalid. Reload the preferences and try again. Nothing was changed.",
-    "preferences_descriptions_save_failed": "The setting couldn't be saved to the configuration file. Nothing was changed."
+    "preferences_admin_settings_save_failed": "The administrator settings couldn't be saved to the configuration file. Nothing was changed."
 }
