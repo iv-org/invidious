@@ -346,6 +346,7 @@ module Invidious::Routes::Feeds
     return Errors.error_atom(404, NotFoundException.new("Playlist does not exist.")) if response.status_code == 404
 
     document = XML.parse(response.body)
+    Invidious::Descriptions.filter_feed!(document)
     document.xpath_nodes(%q(//*[@href]|//*[@url])).each do |node|
       node.attributes.each do |attribute|
         case attribute.name

@@ -265,6 +265,9 @@ end
 # Init Kemal
 
 Kemal.config.powered_by_header = false
+# First: the request is available to the description serializers during
+# the whole request (filters and route handlers)
+add_handler Invidious::Descriptions::RequestHandler.new
 add_handler FilteredCompressHandler.new
 add_handler APIHandler.new
 add_handler DisableAbusableAPIHandler.new

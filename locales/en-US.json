@@ -527,5 +527,7 @@
     "search_restricted_mode_placeholder": "Search approved channels...",
     "search_restricted_mode_hint": "Search within the channels approved by the administrator.",
     "search_restricted_mode_notice": "Searching within the channels approved by the administrator only.",
-    "add_playlist_items_search_unavailable": "Searching for videos is not available on this instance. Add videos to this playlist from their watch page."
+    "add_playlist_items_search_unavailable": "Searching for videos is not available on this instance. Add videos to this playlist from their watch page.",
+    "preferences_descriptions_enabled_label": "Show descriptions to everyone: ",
+    "preferences_descriptions_enabled_description": "Instance-wide. When unchecked, the descriptions of YouTube videos, channels and playlists (and their links) are only sent to administrators. Titles, comments and other content are unchanged. This is not a device or network filter."
 }

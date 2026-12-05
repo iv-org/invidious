@@ -194,7 +194,8 @@ module Invidious::Routes::PreferencesRoute
       user.preferences = preferences
       Invidious::Database::Users.update_preferences(user)
 
-      if CONFIG.admins.includes? user.email
+      # `admins` is matched without regard to case, as everywhere else
+      if Invidious::RestrictedMode.admin?(user)
         CONFIG.default_user_preferences.default_home = env.params.body["admin_default_home"]?.try &.as(String) || CONFIG.default_user_preferences.default_home
 
         admin_feed_menu = [] of String
@@ -211,6 +212,9 @@ module Invidious::Routes::PreferencesRoute
           trending: (env.params.body["trending_enabled"]?.try &.as(String) || "off") == "on",
           search: (env.params.body["search_enabled"]?.try &.as(String) || "off") == "on",
         )
+
+        # Instance-wide, see `Invidious::Descriptions`
+        CONFIG.descriptions_enabled = (env.params.body["descriptions_enabled"]?.try &.as(String) || "off") == "on"
 
         captcha_enabled = env.params.body["captcha_enabled"]?.try &.as(String)
         captcha_enabled ||= "off"

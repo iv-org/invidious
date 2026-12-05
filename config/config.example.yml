@@ -346,6 +346,33 @@ https_only: false
 #  search: true
 
 ##
+## Show the descriptions of YouTube videos, channels and playlists.
+##
+## When false, the server doesn't send these descriptions (nor the links
+## they contain) to anyone but the administrators (`admins`, matched
+## without regard to case): anonymous visitors, API clients and every
+## other account (e.g. a child's account) get none. This covers the watch
+## and embed pages (including their collapsed description, meta tags and
+## player data), channel pages, search results and other listings, the
+## API (`description` and `descriptionHtml` are kept, empty) and the RSS
+## feeds. Non-administrators can't turn it back on (preferences, cookies,
+## API and URL parameters have no effect on it). Administrators can change
+## it in their preferences, it is then written to this file.
+##
+## It is independent of restricted mode and of the other page settings.
+##
+## This is an application level setting, not a device or network filter:
+## it can't hide descriptions shown by YouTube itself or by other
+## instances. It only applies to the descriptions themselves: titles,
+## comments, community posts, chapters, keywords, playlists created on this
+## instance and other content aren't changed.
+##
+## Accepted values: true, false
+## Default: true
+##
+#descriptions_enabled: true
+
+##
 ## Restricted ("family") mode.
 ##
 ## Explicit opt-in. When enabled, every user that is not listed in
@@ -513,6 +540,7 @@ https_only: false
 ##
 ## Server-wide settings:
 ##   - pages_enabled (popular, trending, search)
+##   - descriptions_enabled
 ##   - captcha_enabled
 ##   - login_enabled
 ##   - registration_enabled

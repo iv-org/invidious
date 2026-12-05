@@ -236,6 +236,11 @@ class Config
 
   @[YAML::Field(ignore: true)]
   property pages_enabled_present : Bool
+
+  # Show the descriptions of YouTube videos, channels and playlists to
+  # everyone. When false, only the `admins` get them (see
+  # `Invidious::Descriptions`).
+  property descriptions_enabled : Bool = true
   # —————————————————————————————————————————————————————————————————————————————————————
 
   property captcha_enabled : Bool = true

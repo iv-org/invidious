@@ -291,7 +291,7 @@
                 <% end %>
             <% end %>
 
-            <% if env.get?("user") && CONFIG.admins.includes? env.get?("user").as(Invidious::User).email %>
+            <% if Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User)) %>
                 <legend><%= I18n.translate(locale, "preferences_category_admin") %></legend>
 
                 <div class="pure-control-group">
@@ -327,6 +327,12 @@
                 <div class="pure-control-group">
                     <label for="search_enabled"><%= I18n.translate(locale, "preferences_search_enabled_label") %></label>
                     <input name="search_enabled" id="search_enabled" type="checkbox" <% if CONFIG.page_enabled?("search") %>checked<% end %>>
+                </div>
+
+                <div class="pure-control-group">
+                    <label for="descriptions_enabled"><%= I18n.translate(locale, "preferences_descriptions_enabled_label") %></label>
+                    <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" <% if CONFIG.descriptions_enabled %>checked<% end %>>
+                    <span class="preference-description"><%= I18n.translate(locale, "preferences_descriptions_enabled_description") %></span>
                 </div>
 
                 <div class="pure-control-group">

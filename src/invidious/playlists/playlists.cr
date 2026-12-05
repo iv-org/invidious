@@ -128,8 +128,8 @@ struct Playlist
         end
       end
 
-      json.field "description", self.description
-      json.field "descriptionHtml", self.description_html
+      json.field "description", Invidious::Descriptions.filter(self.description)
+      json.field "descriptionHtml", Invidious::Descriptions.filter(self.description_html)
       json.field "videoCount", self.video_count
 
       json.field "viewCount", self.views
