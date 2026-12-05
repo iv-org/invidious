@@ -33,6 +33,17 @@ require "../../src/invidious/jsonify/**"
 
 private alias Descriptions = Invidious::Descriptions
 
+# No administrator saved a value (database): the configuration applies
+private class NothingSaved < Invidious::Descriptions::Store::Backend
+  def read : Bool?
+    nil
+  end
+
+  def write(value : Bool) : Nil
+    raise "not saved in these examples"
+  end
+end
+
 private ADMIN_EMAIL = "parent@spec.invalid"
 private CHILD_EMAIL = "child@spec.invalid"
 
@@ -130,9 +141,11 @@ Spectator.describe Invidious::Descriptions do
   # The examples change the (global) configuration: restore it
   around_each do |example|
     enabled, admins, restricted = CONFIG.descriptions_enabled, CONFIG.admins, CONFIG.restricted_mode.enabled
+    Descriptions::Store.backend = NothingSaved.new
     begin
       example.call
     ensure
+      Descriptions::Store.backend = nil
       CONFIG.descriptions_enabled = enabled
       CONFIG.admins = admins
       set_restricted(restricted)

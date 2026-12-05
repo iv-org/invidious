@@ -332,12 +332,15 @@
                 <div class="pure-control-group">
                     <label for="descriptions_enabled"><%= I18n.translate(locale, "preferences_descriptions_enabled_label") %></label>
                     <% if descriptions_read_only %>
-                    <input id="descriptions_enabled" type="checkbox" disabled <% if Invidious::Descriptions.enabled? %>checked<% end %>>
+                    <input id="descriptions_enabled" type="checkbox" disabled <% if descriptions_state.try &.value %>checked<% end %>>
                     <span class="preference-description" id="descriptions_enabled_read_only"><%= I18n.translate(locale, descriptions_read_only) %></span>
                     <% else %>
-                    <input type="hidden" name="<%= Invidious::Descriptions::Policy::MARKER %>" value="1">
-                    <input type="hidden" name="<%= Invidious::Descriptions::Policy::CSRF_FIELD %>" value="<%= HTML.escape(descriptions_csrf_token.to_s) %>">
-                    <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" <% if Invidious::Descriptions.enabled? %>checked<% end %>>
+                    <%# Own form (`descriptions_policy`, after this one): saved alone, with its button %>
+                    <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" form="descriptions_policy" <% if descriptions_state.try &.value %>checked<% end %>>
+                    <button type="submit" form="descriptions_policy" id="descriptions_save" class="pure-button"><%= I18n.translate(locale, "preferences_descriptions_save") %></button>
+                    <% end %>
+                    <% if descriptions_state.try &.source.unavailable? %>
+                    <span class="preference-description" id="descriptions_enabled_unavailable"><%= I18n.translate(locale, "preferences_descriptions_unavailable") %></span>
                     <% end %>
                     <span class="preference-description"><%= I18n.translate(locale, "preferences_descriptions_enabled_description") %></span>
                 </div>
@@ -409,4 +412,10 @@
             </div>
         </fieldset>
     </form>
+    <% if descriptions_csrf_token && !descriptions_read_only %>
+    <form id="descriptions_policy" action="/preferences/descriptions?referer=<%= URI.encode_www_form(referer) %>" method="post">
+        <input type="hidden" name="<%= Invidious::Descriptions::Policy::MARKER %>" value="1">
+        <input type="hidden" name="<%= Invidious::Descriptions::Policy::CSRF_FIELD %>" value="<%= HTML.escape(descriptions_csrf_token.to_s) %>">
+    </form>
+    <% end %>
 </div>

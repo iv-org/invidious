@@ -239,7 +239,9 @@ class Config
 
   # Show the descriptions of YouTube videos, channels and playlists to
   # everyone. When false, only the `admins` get them (see
-  # `Invidious::Descriptions`).
+  # `Invidious::Descriptions`). Used until an administrator saves a value
+  # from the preferences (stored in the database), unless set by
+  # INVIDIOUS_DESCRIPTIONS_ENABLED (always used).
   property descriptions_enabled : Bool = true
   # —————————————————————————————————————————————————————————————————————————————————————
 
@@ -392,6 +394,10 @@ class Config
       inline: ENV.has_key?(env_config_yaml),
       env_overrides: Invidious::AdminSettings.env_overrides_from(ENV),
     )
+    # `descriptions_enabled`: an INVIDIOUS_DESCRIPTIONS_ENABLED value comes
+    # first, then the administrators' value saved in the database, then the
+    # configuration (see `Invidious::Descriptions::Store`)
+    Invidious::Descriptions::Store.configure(env_override: ENV.has_key?(Invidious::Descriptions::Store::ENV_KEY))
 
     # Update config from env vars (upcased and prefixed with "INVIDIOUS_")
     #

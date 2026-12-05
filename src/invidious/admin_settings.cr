@@ -4,7 +4,8 @@ require "yaml"
 
 # The instance settings the administrators change from their preferences
 # (`POST /preferences`, administrator section), and the only place they are
-# written.
+# written. `descriptions_enabled` isn't one of them: it has its own form and
+# is stored in the database (`Invidious::Descriptions::Store`).
 #
 # Source and precedence (highest first), the same as when the
 # configuration is loaded (`Config.load`):
@@ -45,7 +46,7 @@ module Invidious::AdminSettings
 
   # The top-level keys of the configuration that hold these settings
   TOP_KEYS = {
-    "default_user_preferences", "pages_enabled", "descriptions_enabled", "captcha_enabled",
+    "default_user_preferences", "pages_enabled", "captcha_enabled",
     "login_enabled", "registration_enabled", "statistics_enabled", "modified_source_code_url",
   }
 
@@ -118,18 +119,15 @@ module Invidious::AdminSettings
     getter registration_enabled : Bool
     getter statistics_enabled : Bool
     getter modified_source_code_url : String?
-    # nil: not changed (see `Descriptions::Policy`)
-    getter descriptions_enabled : Bool?
 
     def initialize(*, @default_home, @feed_menu, @pages_enabled, @captcha_enabled, @login_enabled,
-                   @registration_enabled, @statistics_enabled, @modified_source_code_url,
-                   @descriptions_enabled = nil)
+                   @registration_enabled, @statistics_enabled, @modified_source_code_url)
     end
 
     # The administrator section of the preferences form *body*, as it has
-    # always been read (an absent checkbox is off). *descriptions_enabled*
-    # is decided by `Descriptions::Policy`.
-    def self.from_form(body : HTTP::Params, config : Config, descriptions_enabled : Bool?) : Values
+    # always been read (an absent checkbox is off). `descriptions_enabled`
+    # isn't read (see `Descriptions::Policy`).
+    def self.from_form(body : HTTP::Params, config : Config) : Values
       feed_menu = [] of String
       4.times do |index|
         option = body["admin_feed_menu[#{index}]"]? || ""
@@ -150,7 +148,6 @@ module Invidious::AdminSettings
         registration_enabled: checked.call("registration_enabled"),
         statistics_enabled: checked.call("statistics_enabled"),
         modified_source_code_url: body["modified_source_code_url"]?.presence,
-        descriptions_enabled: descriptions_enabled,
       )
     end
 
@@ -170,9 +167,6 @@ module Invidious::AdminSettings
       config.registration_enabled = @registration_enabled if wanted.call("registration_enabled")
       config.statistics_enabled = @statistics_enabled if wanted.call("statistics_enabled")
       config.modified_source_code_url = @modified_source_code_url if wanted.call("modified_source_code_url")
-      if !(descriptions = @descriptions_enabled).nil? && wanted.call("descriptions_enabled")
-        config.descriptions_enabled = descriptions
-      end
     end
   end
 
@@ -187,7 +181,6 @@ module Invidious::AdminSettings
       {["pages_enabled", "trending"], pages.trending.to_json},
       {["pages_enabled", "popular"], pages.popular.to_json},
       {["pages_enabled", "search"], pages.search.to_json},
-      {["descriptions_enabled"], config.descriptions_enabled.to_json},
       {["captcha_enabled"], config.captcha_enabled.to_json},
       {["login_enabled"], config.login_enabled.to_json},
       {["registration_enabled"], config.registration_enabled.to_json},
@@ -206,15 +199,10 @@ module Invidious::AdminSettings
 
   # Writes the settings of *values* that differ from the configuration file
   # (persisted ones only), then applies all of them to *config*. Raises
-  # `Error` (nothing written nor applied) on failure. A change of
-  # `descriptions_enabled` is refused unless it is persisted. Error
-  # messages don't contain the file contents.
+  # `Error` (nothing written nor applied) on failure. Error messages don't
+  # contain the file contents.
   def save(values : Values, config : Config = CONFIG) : Nil
     @@mutex.synchronize do
-      if values.descriptions_enabled != nil && !persisted?("descriptions_enabled")
-        raise Error.new("descriptions_enabled can't be persisted")
-      end
-
       if @@path
         persisted = TOP_KEYS.select { |key| persisted?(key) }.to_set
         target = target_path || raise Error.new("no configuration file")

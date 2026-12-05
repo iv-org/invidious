@@ -1,5 +1,8 @@
 require "../spec_helper"
 require "file_utils"
+require "../../src/invidious/exceptions.cr"
+require "../../src/invidious/jobs.cr"
+require "../../src/invidious/jobs/*"
 require "../../src/invidious/config.cr"
 require "../../src/invidious/user/preferences.cr"
 require "../../src/invidious/user/user.cr"
@@ -7,18 +10,30 @@ require "../../src/invidious/restricted_mode.cr"
 require "../../src/invidious/admin_settings.cr"
 require "../../src/invidious/descriptions.cr"
 require "../../src/invidious/database/nonces.cr"
+require "../../src/invidious/database/migration.cr"
+require "../../src/invidious/database/migrator.cr"
+require "../../src/invidious/database/migrations/0011_create_descriptions_setting_table.cr"
 
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
   CONFIG = Config.from_yaml("")
 {% end %}
 
+{% if !@type.has_constant?("MAX_ITEMS_PER_PAGE") %}
+  MAX_ITEMS_PER_PAGE = 1500
+{% end %}
+
+{% if !HTTP::Server::Context::STORE_MAPPINGS.includes?(Invidious::User) %}
+  add_context_storage_type(Invidious::User)
+{% end %}
+
 {% if !@type.has_constant?("HMAC_KEY") %}
   HMAC_KEY = "spec-hmac-key-not-a-secret"
 {% end %}
 
-# The tokens of this form have no nonce: the database is never used. This
-# placeholder is never connected (no initial connection).
+# The tokens of this form have no nonce, and the examples give the
+# descriptions store its own backend: this placeholder is never connected
+# (no initial connection). The database examples use IV_DESCRIPTIONS_SPEC_PG.
 {% if !@type.has_constant?("PG_DB") %}
   PG_DB = DB.open("postgres://unset.invalid/invidious_spec_unset?initial_pool_size=0")
 {% end %}
@@ -62,11 +77,37 @@ private NO_ENV = Set(String).new
 
 private def configure_file(path : String?, env : Enumerable(String) = NO_ENV, inline = false)
   AdminSettings.configure(path, inline: inline, env_overrides: env)
-  Store.reset
+end
+
+# The administrators' saved value, in memory (the database examples use
+# `Store::DatabaseBackend`)
+private class MemoryBackend < Invidious::Descriptions::Store::Backend
+  property saved : Bool? = nil
+  property? failing = false
+  getter reads = 0
+  getter writes = 0
+
+  def read : Bool?
+    @reads += 1
+    raise IO::Error.new("database unavailable (spec)") if failing?
+    @saved
+  end
+
+  def write(value : Bool) : Nil
+    raise IO::Error.new("database unavailable (spec)") if failing?
+    @writes += 1
+    @saved = value
+  end
+end
+
+private def use_backend(backend : Invidious::Descriptions::Store::Backend? = MemoryBackend.new, env_override = false)
+  Store.configure(env_override: env_override)
+  Store.backend = backend
+  backend
 end
 
 # The administrator settings of *config*, with the changes given
-private def values_of(config : Config, *, descriptions : Bool? = nil, login : Bool? = nil,
+private def values_of(config : Config, *, login : Bool? = nil,
                       statistics : Bool? = nil, popular : Bool? = nil, search : Bool? = nil,
                       feed_menu : Array(String)? = nil, default_home : String? = "",
                       source : String? = "") : AdminSettings::Values
@@ -81,31 +122,35 @@ private def values_of(config : Config, *, descriptions : Bool? = nil, login : Bo
     registration_enabled: config.registration_enabled,
     statistics_enabled: statistics.nil? ? config.statistics_enabled : statistics,
     modified_source_code_url: source == "" ? config.modified_source_code_url : source,
-    descriptions_enabled: descriptions,
   )
 end
 
-# Another Invidious process (this spec binary, run again): loads the
-# configuration file at startup, then answers each line read with the
-# current `descriptions_enabled` value (as for each request), or saves
-# `descriptions_enabled` repeatedly.
-if worker_path = ENV["IV_DESCRIPTIONS_SPEC_WORKER"]?
-  worker_config = AdminSettings.load_text(File.read(worker_path))
-  configure_file(worker_path)
-  if ENV["IV_DESCRIPTIONS_SPEC_SAVES"]?
-    ENV["IV_DESCRIPTIONS_SPEC_SAVES"].to_i.times do |index|
-      AdminSettings.save(values_of(worker_config, descriptions: index.even?), worker_config)
-    end
-    STDOUT.puts "saved"
-  else
-    STDOUT.puts "ready #{worker_config.descriptions_enabled}"
-    STDOUT.flush
-    while STDIN.gets
-      STDOUT.puts Store.enabled?(worker_config)
-      STDOUT.flush
-    end
-  end
+# Another Invidious process (this spec binary, run again) using the same
+# database (IV_DESCRIPTIONS_SPEC_PG): started with the inline configuration
+# of the worker, it answers each line read with the current
+# `descriptions_enabled` value (as for each request, see `RequestHandler`),
+# or saves the value given on the line ("save true").
+if worker_db = ENV["IV_DESCRIPTIONS_SPEC_WORKER_DB"]?
+  worker_config = AdminSettings.load_text(ENV["IV_DESCRIPTIONS_SPEC_WORKER_CONFIG"])
+  configure_file(nil, inline: true)
+  Store.configure(env_override: ENV.has_key?(Store::ENV_KEY))
+  Store.backend = Store::DatabaseBackend.new(DB.open(worker_db))
+  STDOUT.puts "ready"
   STDOUT.flush
+  while line = STDIN.gets
+    if line.starts_with?("save ")
+      begin
+        Store.save(line == "save true")
+        STDOUT.puts "saved"
+      rescue ex : Store::Error
+        STDOUT.puts "refused"
+      end
+    else
+      context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/"), HTTP::Server::Response.new(IO::Memory.new))
+      Invidious::Descriptions.within_request(context) { STDOUT.puts Store.enabled?(worker_config) }
+    end
+    STDOUT.flush
+  end
   LibC._exit(0)
 end
 
@@ -123,15 +168,13 @@ private def policy_user(email) : Invidious::User
   })
 end
 
-private def preferences_request : HTTP::Request
-  HTTP::Request.new("POST", "/preferences?referer=%2Ffeed%2Fpopular")
+private def descriptions_request : HTTP::Request
+  HTTP::Request.new("POST", "/preferences/descriptions?referer=%2Ffeed%2Fpopular")
 end
 
-# What the administrator form posts (`descriptions_enabled` *on* or absent)
+# What the description form posts (`descriptions_enabled` *on* or absent)
 private def admin_form(sid = ADMIN_SID, on = true, token : String? = nil, marker = true) : HTTP::Params
   params = HTTP::Params.new
-  params["popular_enabled"] = "on"
-  params["login_enabled"] = "on"
   params[Policy::MARKER] = "1" if marker
   params[Policy::CSRF_FIELD] = token || Policy.csrf_token(sid, HMAC_KEY)
   params["descriptions_enabled"] = "on" if on
@@ -157,13 +200,13 @@ Spectator.describe Invidious::AdminSettings do
     end
 
     it "changes a double-quoted key in place instead of adding a duplicate" do
-      text = %("descriptions_enabled": false\nhmac_key: "synthetic"\n)
-      expect(AdminSettings.update_text(text, [change("descriptions_enabled", true)])).to eq(%("descriptions_enabled": true\nhmac_key: "synthetic"\n))
+      text = %("login_enabled": false\nhmac_key: "synthetic"\n)
+      expect(AdminSettings.update_text(text, [change("login_enabled", true)])).to eq(%("login_enabled": true\nhmac_key: "synthetic"\n))
     end
 
     it "refuses a key that appears more than once (quoted or not)" do
-      text = %(descriptions_enabled: true\n"descriptions_enabled": false\n)
-      expect { AdminSettings.update_text(text, [change("descriptions_enabled", true)]) }.to raise_error(AdminSettings::Error)
+      text = %(login_enabled: true\n"login_enabled": false\n)
+      expect { AdminSettings.update_text(text, [change("login_enabled", true)]) }.to raise_error(AdminSettings::Error)
     end
 
     it "changes, inserts and appends nested settings, keeping the comments around them" do
@@ -188,10 +231,10 @@ Spectator.describe Invidious::AdminSettings do
 
     it "appends the settings the file doesn't have" do
       text = "hmac_key: \"synthetic\"\nlogin_enabled: true"
-      updated = AdminSettings.update_text(text, [change("descriptions_enabled", false), change("pages_enabled.popular", false)])
-      expect(updated).to eq("hmac_key: \"synthetic\"\nlogin_enabled: true\ndescriptions_enabled: false\npages_enabled: {popular: false}\n")
-      expect(AdminSettings.update_text("", [change("descriptions_enabled", false)])).to eq("descriptions_enabled: false\n")
-      expect(AdminSettings.update_text("# only comments\n", [change("descriptions_enabled", false)])).to eq("# only comments\ndescriptions_enabled: false\n")
+      updated = AdminSettings.update_text(text, [change("statistics_enabled", false), change("pages_enabled.popular", false)])
+      expect(updated).to eq("hmac_key: \"synthetic\"\nlogin_enabled: true\nstatistics_enabled: false\npages_enabled: {popular: false}\n")
+      expect(AdminSettings.update_text("", [change("statistics_enabled", false)])).to eq("statistics_enabled: false\n")
+      expect(AdminSettings.update_text("# only comments\n", [change("statistics_enabled", false)])).to eq("# only comments\nstatistics_enabled: false\n")
     end
 
     it "writes strings as escaped scalars" do
@@ -202,7 +245,7 @@ Spectator.describe Invidious::AdminSettings do
 
     it "refuses a file it can't update safely" do
       [%({"login_enabled": true}), "login_enabled: [", "a: 1\n---\nb: 2\n", "a: 1\r\nb: 2\r\n", "a: 1\n...\n", "- a\n"].each do |text|
-        expect { AdminSettings.update_text(text, [change("descriptions_enabled", false)]) }.to raise_error(AdminSettings::Error)
+        expect { AdminSettings.update_text(text, [change("login_enabled", false)]) }.to raise_error(AdminSettings::Error)
       end
       expect { AdminSettings.update_text("pages_enabled: true\n", [change("pages_enabled.search", false)]) }.to raise_error(AdminSettings::Error)
     end
@@ -227,17 +270,17 @@ Spectator.describe Invidious::AdminSettings do
 
     it "writes only the changed keys to the configured file (custom path), then applies them" do
       config.hmac_key = "value-from-the-environment" # running configuration: never serialized
-      AdminSettings.save(values_of(config, descriptions: true, statistics: true), config)
-      expect(config.descriptions_enabled).to eq(true)
+      AdminSettings.save(values_of(config, login: false, statistics: true), config)
+      expect(config.login_enabled).to eq(false)
       expect(config.statistics_enabled).to eq(true)
       text = File.read(path)
-      expect(text).to eq(CONFIG_TEXT.sub("descriptions_enabled: false # set by hand", "descriptions_enabled: true # set by hand") + "statistics_enabled: true\n")
+      expect(text).to eq(CONFIG_TEXT.sub("'login_enabled' : true", "'login_enabled': false") + "statistics_enabled: true\n")
       expect(text).not_to contain("value-from-the-environment")
       expect(File.info(path).permissions.value).to eq(0o640)
       expect(Dir.children(dir)).to eq(["custom-config.yml"]) # no temporary file left
 
       # Restart: loaded from the same file
-      expect(AdminSettings.load_text(File.read(path)).descriptions_enabled).to eq(true)
+      expect(AdminSettings.load_text(File.read(path)).login_enabled).to eq(false)
     end
 
     it "writes nothing when nothing differs from the file" do
@@ -247,13 +290,13 @@ Spectator.describe Invidious::AdminSettings do
       expect(File.info(path).modification_time).to eq(before)
     end
 
-    it "keeps the file's descriptions_enabled over a stale process value" do
-      config.descriptions_enabled = true # stale: another process turned it off
+    it "never writes nor applies descriptions_enabled (database, see Descriptions::Store)" do
+      config.descriptions_enabled = true # differs from the file
       AdminSettings.save(values_of(config, login: false), config)
-      persisted = AdminSettings.load_text(File.read(path))
-      expect(persisted.descriptions_enabled).to eq(false)
-      expect(persisted.login_enabled).to eq(false)
       expect(File.read(path)).to contain("descriptions_enabled: false # set by hand")
+      expect(config.descriptions_enabled).to eq(true)
+      expect(AdminSettings::TOP_KEYS).not_to contain("descriptions_enabled")
+      expect(AdminSettings.env_overrides_from({"INVIDIOUS_DESCRIPTIONS_ENABLED" => "false"})).to be_empty
     end
 
     it "only applies the settings set by an environment variable, never writes them" do
@@ -264,13 +307,11 @@ Spectator.describe Invidious::AdminSettings do
       expect(File.read(path)).to eq(CONFIG_TEXT + "statistics_enabled: true\n")
     end
 
-    it "writes nothing with an inline configuration (no file, not config/config.yml), applies in the process, refuses descriptions" do
+    it "writes nothing with an inline configuration (no file, not config/config.yml), applies in the process" do
       configure_file("config/config.yml", inline: true)
       expect(AdminSettings.path).to be_nil
       AdminSettings.save(values_of(config, login: false), config)
       expect(config.login_enabled).to eq(false)
-      expect { AdminSettings.save(values_of(config, descriptions: true), config) }.to raise_error(AdminSettings::Error)
-      expect(config.descriptions_enabled).to eq(false)
       expect(File.read(path)).to eq(CONFIG_TEXT)
     end
 
@@ -278,25 +319,24 @@ Spectator.describe Invidious::AdminSettings do
       link = File.join(dir, "link.yml")
       File.symlink(path, link)
       configure_file(link)
-      AdminSettings.save(values_of(config, descriptions: true), config)
+      AdminSettings.save(values_of(config, statistics: true), config)
       expect(File.symlink?(link)).to eq(true)
-      expect(AdminSettings.load_text(File.read(path)).descriptions_enabled).to eq(true)
+      expect(AdminSettings.load_text(File.read(path)).statistics_enabled).to eq(true)
     end
 
     it "changes nothing when the file can't be written" do
       File.chmod(dir, 0o500)
       File.chmod(path, 0o440)
-      expect(Store.read_only_reason).to eq("preferences_descriptions_read_only_unwritable")
       expect { AdminSettings.save(values_of(config, login: false), config) }.to raise_error(AdminSettings::Error)
       expect(config.login_enabled).to eq(true)
       expect(File.read(path)).to eq(CONFIG_TEXT)
     end
 
     it "changes nothing when the file can't be updated safely" do
-      File.write(path, "{\"descriptions_enabled\": false}")
-      expect { AdminSettings.save(values_of(config, descriptions: true), config) }.to raise_error(AdminSettings::Error)
-      expect(config.descriptions_enabled).to eq(false)
-      expect(File.read(path)).to eq("{\"descriptions_enabled\": false}")
+      File.write(path, "{\"login_enabled\": true}")
+      expect { AdminSettings.save(values_of(config, login: false), config) }.to raise_error(AdminSettings::Error)
+      expect(config.login_enabled).to eq(true)
+      expect(File.read(path)).to eq("{\"login_enabled\": true}")
     end
 
     it "changes nothing when the file is gone" do
@@ -322,175 +362,239 @@ Spectator.describe Invidious::AdminSettings do
 end
 
 Spectator.describe Invidious::Descriptions::Store do
-  let(dir) { File.join(Dir.tempdir, "iv-desc-spec-#{Random::Secure.hex(6)}") }
-  let(path) { File.join(dir, "custom-config.yml") }
-  let(config) { AdminSettings.load_text(CONFIG_TEXT) }
+  let(config) { AdminSettings.load_text(CONFIG_TEXT) } # descriptions_enabled: false
+  let(backend) { MemoryBackend.new }
 
-  before_each do
-    Dir.mkdir_p(dir)
-    File.write(path, CONFIG_TEXT, perm: 0o640)
-    configure_file(path)
+  before_each { use_backend(backend) }
+  after_each { use_backend(nil) }
+
+  private def request_context : HTTP::Server::Context
+    HTTP::Server::Context.new(HTTP::Request.new("GET", "/watch?v=descvideo01"), HTTP::Server::Response.new(IO::Memory.new))
   end
 
-  after_each do
-    FileUtils.rm_rf(dir)
-    configure_file(nil)
-  end
-
-  private def replace(text)
-    temp = path + ".new"
-    File.write(temp, text)
-    File.rename(temp, path)
-  end
-
-  describe ".enabled?" do
-    it "is the current value of the file, read again when it changes" do
-      config.descriptions_enabled = true # value of the process: stale
-      expect(Store.enabled?(config)).to eq(false)
-      replace(CONFIG_TEXT.sub("descriptions_enabled: false", "descriptions_enabled: true"))
-      expect(Store.enabled?(config)).to eq(true)
-      replace(CONFIG_TEXT)
-      expect(Store.enabled?(config)).to eq(false)
+  describe ".state" do
+    it "is the configuration value (file, inline or default) only while nothing is saved" do
+      expect(Store.state(config)).to eq(Store::State.new(false, Store::Source::Configuration))
+      expect(Store.state(Config.from_yaml(""))).to eq(Store::State.new(true, Store::Source::Configuration))
+      configure_file(nil, inline: true) # inline INVIDIOUS_CONFIG: same rules
+      expect(Store.state(config)).to eq(Store::State.new(false, Store::Source::Configuration))
     end
 
-    it "fails closed when the file can't be read or loaded" do
-      config.descriptions_enabled = true
-      replace("descriptions_enabled: [")
-      expect(Store.enabled?(config)).to eq(false)
-      File.delete(path)
-      expect(Store.enabled?(config)).to eq(false)
+    it "is the saved value over the configuration, both ways" do
+      backend.saved = true
+      expect(Store.state(config)).to eq(Store::State.new(true, Store::Source::Database))
+      backend.saved = false
+      expect(Store.state(Config.from_yaml(""))).to eq(Store::State.new(false, Store::Source::Database))
     end
 
-    it "is the value of the process for an environment variable or an inline configuration" do
-      config.descriptions_enabled = true
-      configure_file(path, {"descriptions_enabled"})
-      expect(Store.enabled?(config)).to eq(true)
-      configure_file(path, inline: true)
-      expect(Store.enabled?(config)).to eq(true)
+    it "is the INVIDIOUS_DESCRIPTIONS_ENABLED value over the saved one, false included, without reading it" do
+      backend.saved = true
+      use_backend(backend, env_override: true)
+      expect(Store.state(config)).to eq(Store::State.new(false, Store::Source::Environment)) # env value false
+      backend.saved = false
+      env_true = Config.from_yaml("descriptions_enabled: true")
+      expect(Store.state(env_true)).to eq(Store::State.new(true, Store::Source::Environment))
+      expect(backend.reads).to eq(0)
+      expect(Store.read_only_reason).to eq("preferences_descriptions_read_only_env")
+    end
+
+    it "fails closed when the saved value can't be read, never falls back to the configuration" do
+      backend.failing = true
+      expect(Store.state(Config.from_yaml(""))).to eq(Store::State.new(false, Store::Source::Unavailable))
+      expect(Invidious::Descriptions.visible_to?(policy_user(POLICY_CHILD), Config.from_yaml(%(admins: ["#{POLICY_ADMIN}"])))).to eq(false)
+      # Administrators still see them
+      expect(Invidious::Descriptions.visible_to?(policy_user(POLICY_ADMIN), Config.from_yaml(%(admins: ["#{POLICY_ADMIN}"])))).to eq(true)
+    end
+
+    it "is read again for each request (another process's change applies), once within a request" do
+      backend.saved = true
+      Invidious::Descriptions.within_request(request_context) do
+        expect(Store.enabled?(config)).to eq(true)
+        backend.saved = false                      # another process
+        expect(Store.enabled?(config)).to eq(true) # same request: one value
+      end
+      expect(backend.reads).to eq(1)
+      Invidious::Descriptions.within_request(request_context) do
+        expect(Store.enabled?(config)).to eq(false) # next request
+      end
+      expect(Store.enabled?(config)).to eq(false) # outside of a request: read each time
+      expect(Store.enabled?(config)).to eq(false)
+      expect(backend.reads).to eq(4)
     end
   end
 
-  describe ".read_only_reason" do
-    it "is nil for a writable configuration file" do
+  describe ".save" do
+    it "saves the value (shared), whatever the configuration source, and applies it to the current request" do
+      configure_file(nil, inline: true)
+      Invidious::Descriptions.within_request(request_context) do
+        expect(Store.enabled?(config)).to eq(false)
+        Store.save(true)
+        expect(Store.enabled?(config)).to eq(true)
+      end
+      expect(backend.saved).to eq(true)
       expect(Store.read_only_reason).to be_nil
     end
 
-    it "explains inline configuration (INVIDIOUS_CONFIG)" do
-      configure_file(nil, inline: true)
-      expect(Store.read_only_reason).to eq("preferences_descriptions_read_only_inline")
+    it "refuses when INVIDIOUS_DESCRIPTIONS_ENABLED is set, saves nothing" do
+      use_backend(backend, env_override: true)
+      expect { Store.save(true) }.to raise_error(Store::Error)
+      expect(backend.writes).to eq(0)
     end
 
-    it "explains the environment override (INVIDIOUS_DESCRIPTIONS_ENABLED)" do
-      configure_file(path, {"descriptions_enabled"})
-      expect(Store.read_only_reason).to eq("preferences_descriptions_read_only_env")
-      expect(AdminSettings.env_overrides_from({"INVIDIOUS_DESCRIPTIONS_ENABLED" => "true", "INVIDIOUS_HMAC_KEY" => "x"})).to eq(Set{"descriptions_enabled"})
+    it "raises an error without the database error message when it can't save" do
+      backend.failing = true
+      expect { Store.save(false) }.to raise_error(Store::Error, "can't be saved (IO::Error)")
+      backend.failing = false
+      expect(backend.saved).to be_nil
     end
   end
 end
 
-Spectator.describe "descriptions_enabled across processes" do
-  let(dir) { File.join(Dir.tempdir, "iv-desc-procs-#{Random::Secure.hex(6)}") }
-  let(path) { File.join(dir, "config.yml") }
+# A real PostgreSQL database (throwaway, never a production or existing
+# one): IV_DESCRIPTIONS_SPEC_PG=postgres://... Skipped otherwise.
+Spectator.describe "descriptions_enabled in the database" do
+  let(db_url) { ENV["IV_DESCRIPTIONS_SPEC_PG"]? }
 
-  before_each do
-    Dir.mkdir_p(dir)
-    File.write(path, CONFIG_TEXT.sub("descriptions_enabled: false", "descriptions_enabled: true"))
-    configure_file(path)
-  end
-
-  after_each do
-    FileUtils.rm_rf(dir)
-    configure_file(nil)
-  end
-
-  private def worker(env = {} of String => String) : Process
-    Process.new(Process.executable_path.not_nil!, env: {"IV_DESCRIPTIONS_SPEC_WORKER" => path}.merge(env),
+  private def worker(url : String, config_text : String, env = {} of String => String) : Process
+    Process.new(Process.executable_path.not_nil!,
+      env: {"IV_DESCRIPTIONS_SPEC_WORKER_DB" => url, "IV_DESCRIPTIONS_SPEC_WORKER_CONFIG" => config_text}.merge(env),
       input: :pipe, output: :pipe, error: :inherit)
   end
 
-  private def ask(process : Process) : String
-    process.input.puts "request"
+  private def say(process : Process, line : String) : String
+    process.input.puts line
     process.input.flush
     process.output.gets.not_nil!
   end
 
-  it "applies a save of one process to the next request of another, fails closed on an unreadable file" do
-    other = worker
-    begin
-      expect(other.output.gets).to eq("ready true")
-      expect(ask(other)).to eq("true")
+  private def stop(process : Process)
+    process.input.close
+    process.wait
+  end
 
-      config = AdminSettings.load_text(File.read(path))
-      AdminSettings.save(values_of(config, descriptions: false), config)
-      expect(ask(other)).to eq("false") # its configuration, loaded at startup, still says true
+  private def fresh(db : DB::Database)
+    db.exec("DROP TABLE IF EXISTS public.descriptions_setting")
+    db.exec("CREATE TABLE IF NOT EXISTS public.invidious_migrations (id bigserial PRIMARY KEY, version bigint NOT NULL)")
+    db.exec("DELETE FROM public.invidious_migrations WHERE version = 11")
+  end
 
-      AdminSettings.save(values_of(config, descriptions: true), config)
-      expect(ask(other)).to eq("true")
+  it "creates the table additively: startup SQL (check_tables, docker init) and migration, idempotent" do
+    url = db_url
+    skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
+    DB.open(url) do |db|
+      fresh(db)
+      backend = Store::DatabaseBackend.new(db)
+      expect(backend.read).to be_nil # no table yet: nothing saved
 
-      File.write(path + ".new", "descriptions_enabled: [")
-      File.rename(path + ".new", path)
-      expect(ask(other)).to eq("false")
-    ensure
-      other.input.close
-      other.wait
+      sql = File.read(File.join(__DIR__, "../../config/sql/descriptions_setting.sql"))
+      2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(sql) } }
+      expect(backend.read).to be_nil                                                  # no row
+      Invidious::Database::Migrations::CreateDescriptionsSettingTable.new(db).migrate # after check_tables
+      backend.write(false)
+      backend.write(true)
+      expect(backend.read).to eq(true)
+      expect(db.query_one("SELECT count(*) FROM public.descriptions_setting", as: Int64)).to eq(1)
+      expect { db.exec("INSERT INTO public.descriptions_setting (id, enabled) VALUES (false, true)") }.to raise_error(PQ::PQError)
+
+      fresh(db)
+      Invidious::Database::Migrations::CreateDescriptionsSettingTable.new(db).migrate # migration first
+      expect(db.query_one("SELECT count(*) FROM public.invidious_migrations WHERE version = 11", as: Int64)).to eq(1)
+      db.using_connection { |conn| conn.as(PG::Connection).exec_all(sql) }
+      expect(backend.read).to be_nil
     end
   end
 
-  it "serializes concurrent saves of two processes: the file is always complete" do
-    savers = Array.new(2) { worker({"IV_DESCRIPTIONS_SPEC_SAVES" => "25"}) }
-    reads = 0
-    until savers.all?(&.terminated?)
-      text = File.read(path)
-      expect(text).to start_with(CONFIG_TEXT.lines.first)
-      AdminSettings.load_text(text)
-      expect(text.scan(/^descriptions_enabled:/m).size).to eq(1)
-      reads += 1
-      Fiber.yield
+  it "fails closed on a database error other than a missing table" do
+    url = db_url
+    skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
+    DB.open(url) do |db|
+      fresh(db)
+      db.exec("CREATE TABLE public.descriptions_setting (id boolean PRIMARY KEY, enabled text NOT NULL)")
+      db.exec("INSERT INTO public.descriptions_setting VALUES (true, 'not a boolean')")
+      use_backend(Store::DatabaseBackend.new(db))
+      begin
+        expect(Store.state(Config.from_yaml(""))).to eq(Store::State.new(false, Store::Source::Unavailable))
+      ensure
+        use_backend(nil)
+      end
+      fresh(db)
     end
-    savers.each do |saver|
-      expect(saver.output.gets_to_end).to eq("saved\n")
-      expect(saver.wait.success?).to eq(true)
+  end
+
+  it "is shared by processes with an inline configuration, kept across restarts, env first" do
+    url = db_url
+    skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
+    DB.open(url) do |db|
+      fresh(db)
+      db.using_connection { |conn| conn.as(PG::Connection).exec_all(File.read(File.join(__DIR__, "../../config/sql/descriptions_setting.sql"))) }
     end
-    expect(reads).to be > 0
-    expect(Dir.children(dir)).to eq(["config.yml"])
-    final = File.read(path)
-    expect(final.sub(/^descriptions_enabled: (true|false) # set by hand/m, "X")).to eq(CONFIG_TEXT.sub("descriptions_enabled: false # set by hand", "X"))
+    inline = "hmac_key: \"synthetic\"\n" # standard docker-compose.yml: INVIDIOUS_CONFIG, no file
+
+    first, second = worker(url, inline), worker(url, inline)
+    begin
+      expect(first.output.gets).to eq("ready")
+      expect(second.output.gets).to eq("ready")
+      expect(say(second, "request")).to eq("true") # nothing saved: configuration default
+
+      expect(say(first, "save false")).to eq("saved")
+      expect(say(second, "request")).to eq("false") # next request of the other process
+      expect(say(first, "request")).to eq("false")
+    ensure
+      stop(first)
+      stop(second)
+    end
+
+    # Restart, with a configuration that says true: the saved value wins
+    restarted = worker(url, "descriptions_enabled: true\n")
+    begin
+      expect(restarted.output.gets).to eq("ready")
+      expect(say(restarted, "request")).to eq("false")
+      expect(say(restarted, "save true")).to eq("saved")
+      expect(say(restarted, "request")).to eq("true")
+    ensure
+      stop(restarted)
+    end
+
+    # INVIDIOUS_DESCRIPTIONS_ENABLED=false wins over the saved true, can't save
+    overridden = worker(url, "descriptions_enabled: false\n", {Store::ENV_KEY => "false"})
+    begin
+      expect(overridden.output.gets).to eq("ready")
+      expect(say(overridden, "request")).to eq("false")
+      expect(say(overridden, "save true")).to eq("refused")
+    ensure
+      stop(overridden)
+    end
+    DB.open(url) do |db|
+      expect(db.query_one("SELECT enabled FROM public.descriptions_setting", as: Bool)).to eq(true)
+      expect(Dir.glob(File.join(Dir.current, "config", "*.yml.*.tmp"))).to be_empty
+    end
   end
 end
 
 Spectator.describe Invidious::Descriptions::Policy do
-  let(dir) { File.join(Dir.tempdir, "iv-desc-policy-#{Random::Secure.hex(6)}") }
-  let(path) { File.join(dir, "config.yml") }
-  let(config) { AdminSettings.load_text(CONFIG_TEXT) }
+  let(config) { AdminSettings.load_text(CONFIG_TEXT) } # descriptions_enabled: false
   let(admin) { policy_user(POLICY_ADMIN) }
   let(child) { policy_user(POLICY_CHILD) }
+  let(backend) { MemoryBackend.new }
 
-  before_each do
-    Dir.mkdir_p(dir)
-    File.write(path, CONFIG_TEXT)
-    configure_file(path)
-  end
-
-  after_each do
-    FileUtils.rm_rf(dir)
-    configure_file(nil)
-  end
+  before_each { use_backend(backend) }
+  after_each { use_backend(nil) }
 
   private def apply(params, user, sid)
-    Policy.apply(params, user, sid, preferences_request, config, HMAC_KEY)
+    Policy.apply(params, user, sid, descriptions_request, config, HMAC_KEY)
   end
 
   it "asks for the administrator's change with a token of their session, changes nothing itself" do
     expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
     expect(Policy.wanted(admin_form)).to eq(true)
     expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged)
-    expect(File.read(path)).to eq(CONFIG_TEXT)
+    expect(backend.writes).to eq(0)
   end
 
   it "compares with the current shared value, not the process one" do
-    config.descriptions_enabled = true # stale
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged)
-    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
+    backend.saved = true # saved by another process; the configuration says false
+    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged)
+    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
   end
 
   it "matches the administrator without regard to case (no identity drift)" do
@@ -498,27 +602,17 @@ Spectator.describe Invidious::Descriptions::Policy do
     expect(apply(admin_form, policy_user("parent@spec.invalid.evil"), ADMIN_SID)).to eq(Policy::Outcome::Forbidden)
   end
 
-  it "ignores a form without the marker (older form, other saves): an absent checkbox doesn't turn it off" do
-    replace_text = CONFIG_TEXT.sub("descriptions_enabled: false", "descriptions_enabled: true")
-    File.write(path, replace_text)
-    Store.reset
+  it "ignores a form without the marker (older form): an absent checkbox doesn't turn it off" do
+    backend.saved = true
     expect(apply(admin_form(on: false, marker: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Absent)
     expect(apply(admin_form(on: false, marker: false), child, CHILD_SID)).to eq(Policy::Outcome::Absent)
     expect(apply(HTTP::Params.new, nil, nil)).to eq(Policy::Outcome::Absent)
-
-    # The rest of an older administrator form is still saved, without
-    # touching descriptions_enabled
-    AdminSettings.save(AdminSettings::Values.from_form(admin_form(on: false, marker: false), config, descriptions_enabled: nil), config)
-    persisted = AdminSettings.load_text(File.read(path))
-    expect(persisted.descriptions_enabled).to eq(true)
-    expect(persisted.pages_enabled.search).to eq(false)
-    expect(persisted.captcha_enabled).to eq(false)
+    expect(backend.saved).to eq(true)
   end
 
   it "refuses an ordinary account, even with a valid token of its own session" do
     expect(apply(admin_form(CHILD_SID), child, CHILD_SID)).to eq(Policy::Outcome::Forbidden)
     expect(apply(admin_form(ADMIN_SID), child, CHILD_SID)).to eq(Policy::Outcome::Forbidden)
-    expect(File.read(path)).to eq(CONFIG_TEXT)
   end
 
   it "refuses anonymous requests" do
@@ -539,27 +633,30 @@ Spectator.describe Invidious::Descriptions::Policy do
 
     other_scope = Invidious::Helpers::Tokens.generate_response(ADMIN_SID, {":playlist_ajax"}, HMAC_KEY)
     expect(apply(admin_form(token: other_scope), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
+    preferences_scope = Invidious::Helpers::Tokens.generate_response(ADMIN_SID, {":preferences"}, HMAC_KEY)
+    expect(apply(admin_form(token: preferences_scope), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
 
     expect(apply(admin_form(token: "not json"), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-    expect(File.read(path)).to eq(CONFIG_TEXT)
   end
 
-  it "refuses a change that can't survive a restart" do
+  it "is read-only only for INVIDIOUS_DESCRIPTIONS_ENABLED, not for an inline configuration" do
     configure_file(nil, inline: true)
+    expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
+    use_backend(backend, env_override: true)
     expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::ReadOnly)
-    configure_file(path, {"descriptions_enabled"})
-    expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::ReadOnly)
-    expect(File.read(path)).to eq(CONFIG_TEXT)
+    configure_file(nil)
   end
 end
 
 Spectator.describe "descriptions policy responses" do
   around_each do |example|
     enabled = CONFIG.descriptions_enabled
+    use_backend(MemoryBackend.new)
     begin
       example.call
     ensure
       CONFIG.descriptions_enabled = enabled
+      use_backend(nil)
     end
   end
 
@@ -592,12 +689,23 @@ Spectator.describe "descriptions policy sources" do
     expect(Invidious::RestrictedMode.admin_email?("parent@spec.invalid", Config.from_yaml(%(admins: ["Parent@Spec.Invalid"])))).to eq(true)
   end
 
-  it "decides the policy before anything else of the preferences is saved" do
+  it "saves descriptions_enabled from its own route only, after the policy, never from the preferences form" do
     route = File.read(File.join(SRC, "routes/preferences.cr"))
-    update = route[route.index!("def self.update")..]
-    expect(update.index!("Descriptions::Policy.apply")).to be < update.index!("Invidious::Database::Users.update_preferences")
-    expect(route).not_to contain(%(CONFIG.descriptions_enabled = ))
+    start = route.index!("def self.update(env)")
+    update = route[start...route.index!("env.redirect referer\n  end", start)]
+    expect(update).not_to contain("Descriptions::Policy")
+    expect(update).not_to contain("Descriptions::Store")
     expect(update.index!("AdminSettings.save")).to be < update.index!("Invidious::Database::Users.update_preferences")
+    expect(route).not_to contain(%(CONFIG.descriptions_enabled = ))
+
+    start = route.index!("def self.update_descriptions")
+    descriptions = route[start...route.index!("def self.toggle_theme", start)]
+    expect(descriptions.index!("Descriptions::Policy.apply")).to be < descriptions.index!("Descriptions::Store.save")
+    expect(descriptions).not_to contain("AdminSettings")
+    expect(descriptions).not_to contain("update_preferences")
+
+    routing = File.read(File.join(SRC, "routing.cr"))
+    expect(routing).to contain(%(post "/preferences/descriptions", Routes::PreferencesRoute, :update_descriptions))
   end
 
   it "writes the administrator settings in one place only (no whole configuration dump)" do
@@ -609,10 +717,18 @@ Spectator.describe "descriptions policy sources" do
     end
   end
 
-  it "only sends the marker and token in the administrator section, unless read-only" do
+  it "has its own form for the descriptions in the administrator section, next to Search, unless read-only" do
     view = File.read(File.join(SRC, "views/user/preferences.ecr"))
     admin = view.index!("Invidious::RestrictedMode.admin?(env.get?(\"user\")")
-    expect(view.index!("Policy::MARKER")).to be > admin
+    search = view.index!(%(id="search_enabled"))
+    checkbox = view.index!(%(name="descriptions_enabled" id="descriptions_enabled" type="checkbox" form="descriptions_policy"))
+    main_form_end = view.index!("</form>")
+    own_form = view.index!(%(<form id="descriptions_policy" action="/preferences/descriptions?referer=))
+    expect(admin < search && search < checkbox && checkbox < main_form_end && main_form_end < own_form).to eq(true)
+    expect(view.index!("Policy::MARKER")).to be > own_form # marker and token only in its own form
+    expect(view.index!("Policy::CSRF_FIELD")).to be > own_form
+    expect(view).to contain(%(<button type="submit" form="descriptions_policy"))
     expect(view).to match(/<% if descriptions_read_only %>\s*<input id="descriptions_enabled" type="checkbox" disabled/)
+    expect(view).to contain("<% if descriptions_csrf_token && !descriptions_read_only %>")
   end
 end

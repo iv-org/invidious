@@ -356,16 +356,31 @@ https_only: false
 ## player data), channel pages, search results and other listings, the
 ## API (`description` and `descriptionHtml` are kept, empty) and the RSS
 ## feeds. Non-administrators can't turn it back on (preferences, cookies,
-## API and URL parameters have no effect on it). Administrators can change
-## it in their preferences. When the configuration was passed in
-## INVIDIOUS_CONFIG, the setting is set by INVIDIOUS_DESCRIPTIONS_ENABLED,
-## or the file can't be written, it can't be changed from the preferences
-## (a change wouldn't survive a restart).
+## API and URL parameters have no effect on it).
 ##
-## How the administrator settings of the preferences are saved (this one,
-## pages_enabled, captcha_enabled, login_enabled, registration_enabled,
+## Administrators can change it in their preferences (its own form and
+## "Save this setting" button, next to the Search setting). Their value is
+## stored in the database (table `descriptions_setting`, created by
+## check_tables, by `invidious --migrate` or by config/sql/
+## descriptions_setting.sql), so it works the same whether the
+## configuration is this file, INVIDIOUS_CONFIG_FILE or inline
+## INVIDIOUS_CONFIG (as in docker-compose.yml): it is kept across restarts
+## and every process and container that uses the same database applies it
+## on its next request. Nothing is written to the configuration.
+##
+## Which value applies (highest first):
+## 1. INVIDIOUS_DESCRIPTIONS_ENABLED, whatever its value (false included):
+##    it always wins and the preferences show it read-only;
+## 2. the value saved by an administrator in the preferences;
+## 3. this setting (file or inline configuration), or its default, only
+##    as long as no administrator saved a value.
+## If the database can't be read, the descriptions are only sent to the
+## administrators until it can.
+##
+## The other administrator settings of the preferences (pages_enabled,
+## captcha_enabled, login_enabled, registration_enabled,
 ## statistics_enabled, modified_source_code_url and the default home and
-## feed menu of default_user_preferences):
+## feed menu of default_user_preferences) are saved as follows:
 ## - the settings set by an INVIDIOUS_<SETTING> environment variable, and
 ##   all of them when the configuration is passed in INVIDIOUS_CONFIG, are
 ##   only changed in the running process (they are never written);
@@ -377,16 +392,9 @@ https_only: false
 ##   then renamed) under a lock of its directory, then the change applies;
 ##   if that fails, nothing is changed. The file and its directory must be
 ##   writable by Invidious: with Docker, mount the directory, not the file
-##   alone (a mounted file can't be replaced, the save then fails).
-##
-## Only descriptions_enabled is read again from the file by every process
-## (when the file changes), so that all the processes started with the same
-## file (on one host, or containers that mount the same directory) apply a
-## change on their next request; if the file can't be read, the
-## descriptions are only sent to the administrators until it can. The other
-## settings are only changed in the process that saved them until the
-## others restart. Instances on several hosts must share this file (same
-## directory); a network file system is not supported for the lock.
+##   alone (a mounted file can't be replaced, the save then fails). They
+##   are only changed in the process that saved them until the others
+##   restart; a network file system is not supported for the lock.
 ##
 ## The `admins` emails can't be registered (whatever this setting is):
 ## create an administrator's account before adding it to `admins`.

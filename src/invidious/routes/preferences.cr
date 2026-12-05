@@ -12,6 +12,7 @@ module Invidious::Routes::PreferencesRoute
     if (sid = env.get?("sid").try &.as(String)) && Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User))
       descriptions_csrf_token = Invidious::Descriptions::Policy.csrf_token(sid)
       descriptions_read_only = Invidious::Descriptions::Store.read_only_reason
+      descriptions_state = Invidious::Descriptions::Store.state
       Invidious::Descriptions.mark_private(env)
     end
 
@@ -22,15 +23,9 @@ module Invidious::Routes::PreferencesRoute
     locale = env.get("preferences").as(Preferences).locale
     referer = get_referer(env)
 
-    # `descriptions_enabled` (instance-wide), decided before anything else
-    # is changed: a refused change leaves everything as it was
-    policy = Invidious::Descriptions::Policy.apply(
-      env.params.body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
-    case policy
-    when .forbidden?     then return Errors.error_template(403, "preferences_descriptions_forbidden")
-    when .invalid_token? then return Errors.error_template(403, "preferences_descriptions_invalid_token")
-    when .read_only?     then return Errors.error_template(409, Invidious::Descriptions::Store.read_only_reason || "preferences_descriptions_read_only_unwritable")
-    end
+    # `descriptions_enabled` (instance-wide) isn't read here, whatever the
+    # form carries: it has its own form (`update_descriptions`), so an older
+    # form (marker included) or an absent checkbox never changes it.
 
     video_loop = env.params.body["video_loop"]?.try &.as(String)
     video_loop ||= "off"
@@ -215,8 +210,7 @@ module Invidious::Routes::PreferencesRoute
       # configuration file, then applied, before anything else is saved; on
       # failure nothing is changed. See `Invidious::AdminSettings`.
       if Invidious::RestrictedMode.admin?(user)
-        admin_settings = Invidious::AdminSettings::Values.from_form(env.params.body, CONFIG,
-          descriptions_enabled: policy.change? ? Invidious::Descriptions::Policy.wanted(env.params.body) : nil)
+        admin_settings = Invidious::AdminSettings::Values.from_form(env.params.body, CONFIG)
         begin
           Invidious::AdminSettings.save(admin_settings)
         rescue ex : Invidious::AdminSettings::Error
@@ -233,6 +227,32 @@ module Invidious::Routes::PreferencesRoute
         env.response.cookies["PREFS"] = Invidious::User::Cookies.prefs(CONFIG.alternative_domains[alt], preferences)
       else
         env.response.cookies["PREFS"] = Invidious::User::Cookies.prefs(CONFIG.domain, preferences)
+      end
+    end
+
+    env.redirect referer
+  end
+
+  # The administrators' `descriptions_enabled` (`POST /preferences/descriptions`,
+  # its own form in the administrator section): saved alone, shared by
+  # every process (database, see `Invidious::Descriptions::Store`). Requires
+  # the form marker, an administrator and a CSRF token of their session.
+  def self.update_descriptions(env)
+    referer = get_referer(env)
+    body = env.params.body
+
+    policy = Invidious::Descriptions::Policy.apply(
+      body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
+    case policy
+    when .forbidden?     then return Errors.error_template(403, "preferences_descriptions_forbidden")
+    when .invalid_token? then return Errors.error_template(403, "preferences_descriptions_invalid_token")
+    when .read_only?     then return Errors.error_template(409, Invidious::Descriptions::Store.read_only_reason || "preferences_descriptions_read_only_env")
+    when .change?
+      begin
+        Invidious::Descriptions::Store.save(Invidious::Descriptions::Policy.wanted(body))
+      rescue ex : Invidious::Descriptions::Store::Error
+        LOGGER.error("preferences: descriptions_enabled not saved, #{ex.message}")
+        return Errors.error_template(500, "preferences_descriptions_save_failed")
       end
     end
 

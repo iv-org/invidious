@@ -6,6 +6,7 @@ require "../../src/invidious/config.cr"
 require "../../src/invidious/user/preferences.cr"
 require "../../src/invidious/user/user.cr"
 require "../../src/invidious/restricted_mode.cr"
+require "../../src/invidious/descriptions.cr"
 require "../../src/invidious/comments/youtube.cr"
 require "../../src/invidious/comments/content.cr"
 require "../../src/invidious/jsonify/**"
@@ -28,6 +29,11 @@ require "../../src/invidious/user/users.cr"
 
 {% if !@type.has_constant?("MAX_ITEMS_PER_PAGE") %}
   MAX_ITEMS_PER_PAGE = 1500
+{% end %}
+
+# `Invidious::Descriptions` reads the user of the request
+{% if !HTTP::Server::Context::STORE_MAPPINGS.includes?(Invidious::User) %}
+  add_context_storage_type(Invidious::User)
 {% end %}
 
 private alias RM = Invidious::RestrictedMode

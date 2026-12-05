@@ -1,4 +1,4 @@
-require "./admin_settings"
+require "pg"
 
 # Instance-wide visibility of the descriptions of YouTube videos, channels
 # and playlists (`descriptions_enabled`, see `config/config.example.yml`).
@@ -78,14 +78,19 @@ module Invidious::Descriptions
   end
 
   # Makes the request *context* available to `.visible?` while the block
-  # runs (in the current fiber only)
+  # runs (in the current fiber only); `descriptions_enabled` is read once
+  # for it (see `Store.state`)
   def within_request(context : HTTP::Server::Context, &)
-    previous = Fiber.current.invidious_request
-    Fiber.current.invidious_request = context
+    fiber = Fiber.current
+    previous = fiber.invidious_request
+    previous_state = fiber.invidious_descriptions_state
+    fiber.invidious_request = context
+    fiber.invidious_descriptions_state = nil
     begin
       yield
     ensure
-      Fiber.current.invidious_request = previous
+      fiber.invidious_request = previous
+      fiber.invidious_descriptions_state = previous_state
     end
   end
 
@@ -100,87 +105,165 @@ module Invidious::Descriptions
   end
 end
 
-# The current value of `descriptions_enabled`, and whether the
-# administrators can change it from their preferences.
+# The current value of `descriptions_enabled`, where it comes from, and
+# whether the administrators can change it from their preferences.
 #
-# The value is read for each request from its source (see
-# `Invidious::AdminSettings` for the precedence):
-# - the `INVIDIOUS_DESCRIPTIONS_ENABLED` environment variable, or the
-#   inline configuration (`INVIDIOUS_CONFIG`): the value loaded at startup;
-# - the configuration file otherwise: the value currently in the file, so
-#   that every process that loads the same file (other workers, other
-#   containers mounting the same directory) applies an administrator's
-#   change on its next request, not only the process that saved it. The file
-#   is only read again when it changes (`stat`: file, size, modification
-#   time; it is replaced atomically by `AdminSettings.save`). If it can't be
-#   read or loaded, the descriptions are only sent to the administrators
-#   (fails closed) until it can.
+# Precedence (highest first), read for each request:
+# 1. the `INVIDIOUS_DESCRIPTIONS_ENABLED` environment variable, whatever its
+#    value (`false` included): the value loaded at startup; read-only in the
+#    preferences;
+# 2. the value saved by an administrator (`.save`), stored in the database
+#    (table `descriptions_setting`, a single row), shared by every process
+#    and container that uses the same database and kept across restarts,
+#    whatever the configuration source (file or inline `INVIDIOUS_CONFIG`,
+#    as in the standard docker-compose.yml);
+# 3. when nothing was saved (no row, or no table yet): `descriptions_enabled`
+#    of the configuration (file or inline), or its default (true).
 #
-# It can't be changed from the preferences when the change wouldn't survive
-# a restart: configuration passed inline, the setting overridden by
-# `INVIDIOUS_DESCRIPTIONS_ENABLED`, or a file (or its directory) that can't
-# be written.
+# Nothing is kept in memory between requests: another process's change
+# applies on the next request. Within a request the value is read once
+# (`RequestHandler`). If the database can't be read, the descriptions are
+# only sent to the administrators (fails closed) until it can.
+#
+# Only this setting is stored in the database; the other administrator
+# settings are written by `Invidious::AdminSettings`.
 module Invidious::Descriptions::Store
   extend self
 
-  KEY = "descriptions_enabled"
+  KEY     = "descriptions_enabled"
+  ENV_KEY = "INVIDIOUS_DESCRIPTIONS_ENABLED"
 
-  # The value read from the file, for the file state *info*
-  private record Cached, path : String, info : File::Info, value : Bool
+  class Error < Exception
+  end
 
-  @@cached : Cached? = nil
+  enum Source
+    Environment   # INVIDIOUS_DESCRIPTIONS_ENABLED
+    Database      # saved by an administrator
+    Configuration # configuration file, inline configuration or default
+    Unavailable   # the database can't be read: fails closed
+  end
 
-  # The current value of `descriptions_enabled`. *config*: the process
-  # configuration (value of the environment variable or of the inline
-  # configuration).
+  record State, value : Bool, source : Source
+
+  # Where the administrators' value is stored
+  abstract class Backend
+    # The saved value, nil when none was saved. Raises when it can't be
+    # read.
+    abstract def read : Bool?
+
+    # Saves *value*. Raises when it can't be saved.
+    abstract def write(value : Bool) : Nil
+  end
+
+  # The `descriptions_setting` table (see config/sql/descriptions_setting.sql
+  # and the migration `CreateDescriptionsSettingTable`)
+  class DatabaseBackend < Backend
+    TABLE = "public.descriptions_setting"
+
+    # SQLSTATE undefined_table
+    UNDEFINED_TABLE = "42P01"
+
+    def initialize(@db : DB::Database)
+    end
+
+    # A missing table (not created yet: `check_tables` off and migrations
+    # not run) means nothing was saved; any other error raises.
+    def read : Bool?
+      @db.query_one?("SELECT enabled FROM #{TABLE} WHERE id", as: Bool)
+    rescue ex : PQ::PQError
+      return nil if ex.field_message(:code) == UNDEFINED_TABLE
+      raise ex
+    end
+
+    def write(value : Bool) : Nil
+      @db.exec(<<-SQL, value)
+        INSERT INTO #{TABLE} (id, enabled, updated_at) VALUES (true, $1, now())
+        ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at
+        SQL
+    end
+  end
+
+  @@env_override = false
+  @@backend : Backend? = nil
+
+  # Called by `Config.load`: whether INVIDIOUS_DESCRIPTIONS_ENABLED is set
+  def configure(*, env_override : Bool) : Nil
+    @@env_override = env_override
+  end
+
+  def env_override? : Bool
+    @@env_override
+  end
+
+  # The storage (tests). Defaults to the database of the instance (`PG_DB`).
+  def backend=(backend : Backend?) : Nil
+    @@backend = backend
+  end
+
+  def backend : Backend
+    if backend = @@backend
+      return backend
+    end
+    {% if @top_level.has_constant?(:PG_DB) %}
+      return @@backend = DatabaseBackend.new(PG_DB)
+    {% else %}
+      raise Error.new("no database")
+    {% end %}
+  end
+
+  # The current value and its source. *config*: the process configuration
+  # (environment variable, configuration file or inline configuration).
+  # Read once per request (`RequestHandler`), from the source otherwise.
+  def state(config : Config = CONFIG) : State
+    fiber = Fiber.current
+    if fiber.invidious_request && (memo = fiber.invidious_descriptions_state)
+      return memo
+    end
+    state = read_state(config)
+    fiber.invidious_descriptions_state = state if fiber.invidious_request
+    return state
+  end
+
+  private def read_state(config : Config) : State
+    return State.new(config.descriptions_enabled, Source::Environment) if @@env_override
+    saved = begin
+      backend.read
+    rescue ex
+      {% if @top_level.has_constant?(:LOGGER) %}
+        LOGGER.error("descriptions_enabled: the saved setting can't be read (#{ex.class}), descriptions are only sent to the administrators")
+      {% end %}
+      return State.new(false, Source::Unavailable)
+    end
+    return State.new(config.descriptions_enabled, Source::Configuration) if saved.nil?
+    return State.new(saved, Source::Database)
+  end
+
+  # The current value of `descriptions_enabled`
   def enabled?(config : Config = CONFIG) : Bool
-    path = AdminSettings.path
-    return config.descriptions_enabled if path.nil? || AdminSettings.env_override?(KEY)
+    state(config).value
+  end
 
-    info = File.info?(path)
-    return false if info.nil?
-    if (cached = @@cached) && same_state?(cached, path, info)
-      return cached.value
+  # Saves the administrators' *value*, shared by every process and kept
+  # across restarts. Raises `Error` (nothing saved) when it is set by the
+  # environment variable or can't be saved. The error doesn't carry the
+  # database error message.
+  def save(value : Bool) : Nil
+    raise Error.new("set by #{ENV_KEY}") if @@env_override
+    begin
+      backend.write(value)
+    rescue ex : Error
+      raise ex
+    rescue ex
+      raise Error.new("can't be saved (#{ex.class})")
     end
-    return read(path)
-  end
-
-  private def same_state?(cached : Cached, path : String, info : File::Info) : Bool
-    cached.path == path && cached.info.same_file?(info) &&
-      cached.info.size == info.size && cached.info.modification_time == info.modification_time
-  end
-
-  # Reads the file *path*, the value is remembered with the state of the
-  # file it was read from
-  private def read(path : String) : Bool
-    File.open(path) do |file|
-      info = file.info
-      value = begin
-        Config.from_yaml(file.gets_to_end).descriptions_enabled
-      rescue ex
-        {% if @top_level.has_constant?(:LOGGER) %}
-          LOGGER.error("descriptions_enabled: the configuration file can't be loaded (#{ex.class}), descriptions are only sent to the administrators")
-        {% end %}
-        false
-      end
-      @@cached = Cached.new(path, info, value)
-      return value
-    end
-  rescue File::Error | IO::Error
-    return false
-  end
-
-  # Forgets the value read from the file (tests)
-  def reset : Nil
-    @@cached = nil
+    fiber = Fiber.current
+    fiber.invidious_descriptions_state = State.new(value, Source::Database) if fiber.invidious_request
   end
 
   # The translation key explaining why the setting can't be changed from
   # the preferences, nil when it can
   def read_only_reason : String?
-    return "preferences_descriptions_read_only_inline" if AdminSettings.inline?
-    return "preferences_descriptions_read_only_env" if AdminSettings.env_override?(KEY)
-    return "preferences_descriptions_read_only_unwritable" if !AdminSettings.writable?
+    return "preferences_descriptions_read_only_env" if @@env_override
     return nil
   end
 end
@@ -191,15 +274,17 @@ end
 # Only considered when the form says it carries the setting (`MARKER`): an
 # older form, or any other preferences save, leaves it as it is (an absent
 # checkbox doesn't turn it off). Then it must come from an authenticated
-# administrator with a CSRF token of their session (`Tokens`). A change is
-# then saved with the other administrator settings, in a single write
-# (`AdminSettings.save`), and only applies once written.
+# administrator with a CSRF token of their session (`Tokens`). It is posted
+# by its own form (`POST /preferences/descriptions`), separate from the
+# other administrator settings (configuration file): a change is saved alone
+# (`Store.save`) and only applies once saved.
 module Invidious::Descriptions::Policy
   extend self
 
   MARKER     = "descriptions_policy_form"
   CSRF_FIELD = "descriptions_csrf_token"
-  CSRF_SCOPE = ":preferences"
+  # Only valid for the description form (`POST /preferences/descriptions`)
+  CSRF_SCOPE = ":preferences/descriptions"
 
   enum Outcome
     Absent       # the form doesn't carry the setting: unchanged
@@ -207,7 +292,7 @@ module Invidious::Descriptions::Policy
     Change       # to be saved (`.wanted`)
     Forbidden    # not an authenticated administrator
     InvalidToken # missing or wrong CSRF token
-    ReadOnly     # can't survive a restart (see `Store.read_only_reason`)
+    ReadOnly     # set by the environment (see `Store.read_only_reason`)
 
     def error? : Bool
       forbidden? || invalid_token? || read_only?
@@ -247,4 +332,7 @@ class Fiber
   # The request handled by this fiber, set by
   # `Invidious::Descriptions::RequestHandler` (request scoped)
   property invidious_request : HTTP::Server::Context? = nil
+
+  # `descriptions_enabled` as read for that request (`Descriptions::Store`)
+  property invidious_descriptions_state : Invidious::Descriptions::Store::State? = nil
 end
