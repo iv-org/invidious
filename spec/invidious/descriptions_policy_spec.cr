@@ -12,7 +12,7 @@ require "../../src/invidious/descriptions.cr"
 require "../../src/invidious/database/nonces.cr"
 require "../../src/invidious/database/migration.cr"
 require "../../src/invidious/database/migrator.cr"
-require "../../src/invidious/database/migrations/0011_create_descriptions_setting_table.cr"
+require "../../src/invidious/database/migrations/*"
 
 # Allow this file to be executed independently of other specs
 {% if !@type.has_constant?("CONFIG") %}
@@ -125,8 +125,94 @@ private def values_of(config : Config, *, login : Bool? = nil,
   )
 end
 
+# Fresh, isolated PostgreSQL fixtures for the database examples. Nothing is
+# ever dropped, truncated or deleted: each example gets its own new, empty,
+# named database (`iv_desc_spec_<pid>_<random>`) created on a throwaway
+# server given by IV_DESCRIPTIONS_SPEC_PG, and checked (name, marker
+# comment, no tables) before anything is written to it. The databases are
+# left behind: discard the throwaway server afterwards.
+#
+#   docker run -d --rm --name iv-desc-spec-pg -p 127.0.0.1:55432:5432 \
+#     -e POSTGRES_PASSWORD=spec-only postgres:16-alpine
+#   IV_DESCRIPTIONS_SPEC_PG=postgres://postgres:spec-only@127.0.0.1:55432/postgres \
+#     crystal spec spec/invidious/descriptions_policy_spec.cr
+#   docker stop iv-desc-spec-pg
+#
+# Refused (the examples fail, nothing is written): a host other than the
+# loopback, a query string other than sslmode, or a server whose
+# administration database has tables of its own (an existing database).
+private module DescriptionsPgFixture
+  ENV_KEY  = "IV_DESCRIPTIONS_SPEC_PG"
+  PREFIX   = "iv_desc_spec_"
+  NAME     = /\Aiv_desc_spec_[0-9]+_[0-9a-f]{16}\z/
+  MARKER   = "invidious descriptions spec fixture "
+  LOOPBACK = {"localhost", "127.0.0.1", "::1", "[::1]"}
+
+  class Refused < Exception
+  end
+
+  record Fixture, name : String, url : String
+
+  # The throwaway server's URL, or a `Refused` error
+  def self.admin_uri(raw : String) : URI
+    uri = URI.parse(raw)
+    raise Refused.new("#{ENV_KEY}: postgres:// URL expected") unless {"postgres", "postgresql"}.includes?(uri.scheme)
+    raise Refused.new("#{ENV_KEY}: loopback host only (throwaway server)") unless LOOPBACK.includes?(uri.host.to_s.downcase)
+    if query = uri.query
+      unless URI::Params.parse(query).all? { |key, _| key == "sslmode" }
+        raise Refused.new("#{ENV_KEY}: only sslmode is accepted in the query string")
+      end
+    end
+    raise Refused.new("#{ENV_KEY}: administration database expected in the path") if uri.path.lchop("/").empty?
+    uri
+  end
+
+  # The URL of the fixture database *name* on the server of *admin*
+  def self.url_for(admin : URI, name : String) : String
+    raise Refused.new("not a fixture name: #{name}") unless NAME.matches?(name)
+    uri = admin.dup
+    uri.path = "/#{name}"
+    uri.to_s
+  end
+
+  def self.user_tables(db : DB::Database) : Int64
+    db.query_one("SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')", as: Int64)
+  end
+
+  # A new, empty database, verified before it is returned
+  def self.create(raw : String) : Fixture
+    admin = admin_uri(raw)
+    name = "#{PREFIX}#{Process.pid}_#{Random::Secure.hex(8)}"
+    url = url_for(admin, name)
+    DB.open(admin.to_s) do |db|
+      raise Refused.new("#{ENV_KEY}: the administration database has tables, not a throwaway server") unless user_tables(db) == 0
+      db.exec(%(CREATE DATABASE "#{name}" TEMPLATE template0))
+      db.exec(%(COMMENT ON DATABASE "#{name}" IS '#{MARKER}#{name}'))
+    end
+    DB.open(url) { |db| verify!(db, name, empty: true) }
+    Fixture.new(name, url)
+  end
+
+  # *db* is the fixture database *name* (and empty, with *empty*)
+  def self.verify!(db : DB::Database, name : String, *, empty : Bool) : Nil
+    raise Refused.new("not a fixture name: #{name}") unless NAME.matches?(name)
+    current, comment = db.query_one(<<-SQL, as: {String, String?})
+      SELECT current_database(), shobj_description(d.oid, 'pg_database')
+      FROM pg_catalog.pg_database d WHERE d.datname = current_database()
+      SQL
+    raise Refused.new("connected to #{current}, not the fixture #{name}") unless current == name
+    raise Refused.new("#{name} has no fixture marker") unless comment == "#{MARKER}#{name}"
+    raise Refused.new("#{name} is not empty") if empty && user_tables(db) != 0
+  end
+
+  # *url* (given to a worker) is a fixture database
+  def self.verify_url!(url : String) : Nil
+    DB.open(url) { |db| verify!(db, URI.parse(url).path.lchop("/"), empty: false) }
+  end
+end
+
 # Another Invidious process (this spec binary, run again) using the same
-# database (IV_DESCRIPTIONS_SPEC_PG): started with the inline configuration
+# fixture database (`DescriptionsPgFixture`): started with the inline configuration
 # of the worker, it answers each line read with the current
 # `descriptions_enabled` value (as for each request, see `RequestHandler`),
 # or saves the value given on the line ("save true").
@@ -134,6 +220,7 @@ if worker_db = ENV["IV_DESCRIPTIONS_SPEC_WORKER_DB"]?
   worker_config = AdminSettings.load_text(ENV["IV_DESCRIPTIONS_SPEC_WORKER_CONFIG"])
   configure_file(nil, inline: true)
   Store.configure(env_override: ENV.has_key?(Store::ENV_KEY))
+  DescriptionsPgFixture.verify_url!(worker_db) # a fixture database only
   Store.backend = Store::DatabaseBackend.new(DB.open(worker_db))
   STDOUT.puts "ready"
   STDOUT.flush
@@ -450,10 +537,39 @@ Spectator.describe Invidious::Descriptions::Store do
   end
 end
 
-# A real PostgreSQL database (throwaway, never a production or existing
-# one): IV_DESCRIPTIONS_SPEC_PG=postgres://... Skipped otherwise.
+# The fixture harness itself (runs without a database)
+Spectator.describe "descriptions database fixtures" do
+  it "accepts a loopback throwaway server only" do
+    expect(DescriptionsPgFixture.admin_uri("postgres://u:p@127.0.0.1:55432/postgres").host).to eq("127.0.0.1")
+    expect(DescriptionsPgFixture.admin_uri("postgresql://u@localhost/postgres?sslmode=disable").host).to eq("localhost")
+    expect(DescriptionsPgFixture.admin_uri("postgres://u@[::1]:5432/postgres").path).to eq("/postgres")
+    {
+      "postgres://kemal:pw@db.invalid/invidious",         # external host
+      "postgres://kemal:pw@invidious-db:5432/invidious",  # compose service
+      "postgres://u@10.0.0.5/postgres",                   # not loopback
+      "mysql://u@127.0.0.1/postgres",                     # not PostgreSQL
+      "postgres://u@127.0.0.1/postgres?host=/var/run/pg", # redirected
+      "postgres://u@127.0.0.1",                           # no database
+      "not a url",
+    }.each do |raw|
+      expect { DescriptionsPgFixture.admin_uri(raw) }.to raise_error(DescriptionsPgFixture::Refused)
+    end
+  end
+
+  it "builds fixture URLs for fixture names only" do
+    admin = DescriptionsPgFixture.admin_uri("postgres://u:p@127.0.0.1:55432/postgres?sslmode=disable")
+    expect(DescriptionsPgFixture.url_for(admin, "iv_desc_spec_42_0123456789abcdef"))
+      .to eq("postgres://u:p@127.0.0.1:55432/iv_desc_spec_42_0123456789abcdef?sslmode=disable")
+    {"invidious", "postgres", "iv_desc_spec_", %(iv_desc_spec_1_0123456789abcdef"; x)}.each do |name|
+      expect { DescriptionsPgFixture.url_for(admin, name) }.to raise_error(DescriptionsPgFixture::Refused)
+    end
+  end
+end
+
+# A real PostgreSQL database: one new, verified fixture database per example
+# (`DescriptionsPgFixture`, IV_DESCRIPTIONS_SPEC_PG). Skipped otherwise.
 Spectator.describe "descriptions_enabled in the database" do
-  let(db_url) { ENV["IV_DESCRIPTIONS_SPEC_PG"]? }
+  let(db_url) { ENV[DescriptionsPgFixture::ENV_KEY]? }
 
   private def worker(url : String, config_text : String, env = {} of String => String) : Process
     Process.new(Process.executable_path.not_nil!,
@@ -472,43 +588,61 @@ Spectator.describe "descriptions_enabled in the database" do
     process.wait
   end
 
-  private def fresh(db : DB::Database)
-    db.exec("DROP TABLE IF EXISTS public.descriptions_setting")
-    db.exec("CREATE TABLE IF NOT EXISTS public.invidious_migrations (id bigserial PRIMARY KEY, version bigint NOT NULL)")
-    db.exec("DELETE FROM public.invidious_migrations WHERE version = 11")
+  # A new, empty, verified fixture database (never an existing one)
+  private def fresh(url : String, & : DB::Database ->)
+    fixture = DescriptionsPgFixture.create(url)
+    DB.open(fixture.url) do |db|
+      DescriptionsPgFixture.verify!(db, fixture.name, empty: true)
+      yield db
+    end
   end
 
-  it "creates the table additively: startup SQL (check_tables, docker init) and migration, idempotent" do
+  private def startup_sql : String
+    File.read(File.join(__DIR__, "../../config/sql/descriptions_setting.sql"))
+  end
+
+  private def migration_versions(db : DB::Database) : Array(Int64)
+    db.query_all("SELECT version FROM public.invidious_migrations ORDER BY version", as: Int64)
+  end
+
+  it "creates the table additively, startup SQL (check_tables, docker init) then migrations, idempotent" do
     url = db_url
     skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
-    DB.open(url) do |db|
-      fresh(db)
+    fresh(url) do |db|
       backend = Store::DatabaseBackend.new(db)
       expect(backend.read).to be_nil # no table yet: nothing saved
 
-      sql = File.read(File.join(__DIR__, "../../config/sql/descriptions_setting.sql"))
-      2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(sql) } }
-      expect(backend.read).to be_nil                                                  # no row
-      Invidious::Database::Migrations::CreateDescriptionsSettingTable.new(db).migrate # after check_tables
+      2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) } }
+      expect(backend.read).to be_nil # no row
+      2.times { Invidious::Database::Migrator.new(db).migrate }
+      expect(migration_versions(db)).to eq((1_i64..11_i64).to_a) # each once
       backend.write(false)
       backend.write(true)
       expect(backend.read).to eq(true)
       expect(db.query_one("SELECT count(*) FROM public.descriptions_setting", as: Int64)).to eq(1)
       expect { db.exec("INSERT INTO public.descriptions_setting (id, enabled) VALUES (false, true)") }.to raise_error(PQ::PQError)
+    end
+  end
 
-      fresh(db)
-      Invidious::Database::Migrations::CreateDescriptionsSettingTable.new(db).migrate # migration first
-      expect(db.query_one("SELECT count(*) FROM public.invidious_migrations WHERE version = 11", as: Int64)).to eq(1)
-      db.using_connection { |conn| conn.as(PG::Connection).exec_all(sql) }
+  it "creates the table additively, migrations then startup SQL, idempotent" do
+    url = db_url
+    skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
+    fresh(url) do |db|
+      backend = Store::DatabaseBackend.new(db)
+      2.times { Invidious::Database::Migrator.new(db).migrate }
+      expect(migration_versions(db)).to eq((1_i64..11_i64).to_a) # each once
       expect(backend.read).to be_nil
+      2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) } }
+      expect(backend.read).to be_nil
+      backend.write(true)
+      expect(backend.read).to eq(true)
     end
   end
 
   it "fails closed on a database error other than a missing table" do
     url = db_url
     skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
-    DB.open(url) do |db|
-      fresh(db)
+    fresh(url) do |db|
       db.exec("CREATE TABLE public.descriptions_setting (id boolean PRIMARY KEY, enabled text NOT NULL)")
       db.exec("INSERT INTO public.descriptions_setting VALUES (true, 'not a boolean')")
       use_backend(Store::DatabaseBackend.new(db))
@@ -517,16 +651,17 @@ Spectator.describe "descriptions_enabled in the database" do
       ensure
         use_backend(nil)
       end
-      fresh(db)
     end
   end
 
   it "is shared by processes with an inline configuration, kept across restarts, env first" do
-    url = db_url
-    skip "IV_DESCRIPTIONS_SPEC_PG not set" if url.nil?
+    raw = db_url
+    skip "IV_DESCRIPTIONS_SPEC_PG not set" if raw.nil?
+    fixture = DescriptionsPgFixture.create(raw)
+    url = fixture.url
     DB.open(url) do |db|
-      fresh(db)
-      db.using_connection { |conn| conn.as(PG::Connection).exec_all(File.read(File.join(__DIR__, "../../config/sql/descriptions_setting.sql"))) }
+      DescriptionsPgFixture.verify!(db, fixture.name, empty: true)
+      db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) }
     end
     inline = "hmac_key: \"synthetic\"\n" # standard docker-compose.yml: INVIDIOUS_CONFIG, no file
 
