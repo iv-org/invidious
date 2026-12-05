@@ -91,9 +91,33 @@ module Invidious::Routes::Feeds
     page = env.params.query["page"]?.try &.to_i?
     page ||= 1
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    videos, notifications, has_more_notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    has_more = if user.preferences.notifications_only && !notifications.empty?
+                 has_more_notifications
+               else
+                 (videos.size + notifications.size) == max_results
+               end
 
-    if CONFIG.enable_user_notifications
+    if env.params.query["format"]? == "html"
+      env.response.content_type = "application/json"
+      content_html = render "src/invidious/views/feeds/subscription_items.ecr"
+
+      if !has_more_notifications && CONFIG.enable_user_notifications
+        Invidious::Database::Users.clear_notifications(user)
+        user.notifications = [] of String
+      end
+      has_more = videos.size == max_results
+
+      return JSON.build do |json|
+        json.object do
+          json.field "contentHtml", content_html
+          json.field "hasMore", has_more
+          json.field "page", page
+        end
+      end
+    end
+
+    if !has_more_notifications && CONFIG.enable_user_notifications
       # "updated" here is used for delivering new notifications, so if
       # we know a user has looked at their feed e.g. in the past 10 minutes,
       # they've already seen a video posted 20 minutes ago, and don't need
@@ -250,7 +274,7 @@ module Invidious::Routes::Feeds
 
     params = HTTP::Params.parse(env.params.query["params"]? || "")
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    videos, notifications, _ = Invidious::User::Users.get_subscription_feed(user, max_results, page)
 
     XML.build(indent: "  ", encoding: "UTF-8") do |xml|
       xml.element("feed", "xmlns:yt": "http://www.youtube.com/xml/schemas/2015",
