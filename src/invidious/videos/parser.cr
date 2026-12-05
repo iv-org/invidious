@@ -56,10 +56,10 @@ module Invidious::Videos::Parser
   end
 
   def parse_lockup_related_video(item_contents : JSON::Any) : Hash(String, JSON::Any)?
-    return nil if item_contents["contentType"]?.try(&.as_s) != "LOCKUP_CONTENT_TYPE_VIDEO"
+    return if item_contents["contentType"]?.try(&.as_s) != "LOCKUP_CONTENT_TYPE_VIDEO"
 
     video_id = item_contents["contentId"]?.try &.as_s
-    return nil if !video_id
+    return unless video_id
 
     metadata = item_contents.dig?("metadata", "lockupMetadataViewModel")
     title = metadata.try &.dig?("title", "content").try &.as_s || ""
@@ -85,9 +85,9 @@ module Invidious::Videos::Parser
           if author.empty? && (part.dig?("text", "commandRuns") || part.dig?("text", "attachmentRuns"))
             author = text
             ucid = part.dig?("text", "commandRuns", 0, "onTap", "innertubeCommand", "browseEndpoint", "browseId").try &.as_s || ucid
-            author_verified = part.dig?("text", "attachmentRuns").try(&.as_a).try &.any? { |run|
+            author_verified = part.dig?("text", "attachmentRuns").try(&.as_a).try &.any? do |run|
               run.dig?("element", "type", "imageType", "image", "sources", 0, "clientResource", "imageName").try(&.as_s) == "CHECK_CIRCLE_FILLED"
-            } || author_verified
+            end || author_verified
           end
 
           if view_count_text.nil? && !has_author_marker && text.matches?(/\d/) && (accessibility_label.includes?("view") || text.includes?("view") || accessibility_label.includes?("watching") || text.includes?("watching"))
