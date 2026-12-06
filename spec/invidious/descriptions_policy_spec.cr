@@ -1026,7 +1026,7 @@ Spectator.describe Invidious::AdminPolicies do
   it "writes a change only over the value and version it was made from; agrees with the same value without writing" do
     change = Policies::Change.new(Store::KEY, true, "7", false)
     expect(Policies.write?(change, true, "7", false)).to eq(true)
-    expect(Policies.write?(change, false, "8", true)).to eq(false) # already saved by someone else
+    expect(Policies.write?(change, false, "8", true)).to eq(false)                          # already saved by someone else
     expect { Policies.write?(change, true, "8", false) }.to raise_error(Policies::Conflict) # changed back and forth meanwhile
     expect { Policies.write?(change, nil, nil, true) }.to raise_error(Policies::Conflict)   # the row was gone
     # Nothing saved when rendered: written even when it is the configuration value

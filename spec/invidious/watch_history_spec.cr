@@ -835,8 +835,8 @@ Spectator.describe "allow_clear_watch_history" do
       before = file_identity
       rendered = {WHStore::KEY => "on:"}
       [
-        hand_form(rendered, signature: ""),                                                                 # missing
-        hand_form(rendered, signature: Policies.signature(%({"x":1}), sid, HMAC_KEY)),                     # another baseline's
+        hand_form(rendered, signature: ""),                                                                                                         # missing
+        hand_form(rendered, signature: Policies.signature(%({"x":1}), sid, HMAC_KEY)),                                                              # another baseline's
         hand_form(rendered, signature: Policies.signature(WH.policy_fields(sid, rendered)[Policies::BASELINE_FIELD], WH_SID[WH_MEMBER], HMAC_KEY)), # another session's
         hand_form(rendered, signature: Policies.signature(WH.policy_fields(sid, rendered)[Policies::BASELINE_FIELD], sid, "another-key")),          # forged
       ].each do |form|
@@ -892,7 +892,7 @@ Spectator.describe "allow_clear_watch_history" do
       expect(result.body).to contain("may or may not have been saved")
       expect(result.body).to contain("Reload the preferences")
       expect(result.body).not_to contain(MemoryPolicy::DETAIL)
-      expect(policy.saved).to eq(false) # it was saved
+      expect(policy.saved).to eq(false)   # it was saved
       expect(file_identity).to eq(before) # the file setting wasn't
       expect(CONFIG.statistics_enabled).to eq(statistics)
     end
@@ -1569,7 +1569,7 @@ Spectator.describe "allow_clear_watch_history" do
           expect(say(allowed, "offers member")).to eq("true")
           expect(say(allowed, "unwatch member seedvideo01")).to eq("200")
           expect(say(allowed, "policy off")).to eq("locked") # the page's checkbox is disabled
-          expect(say(allowed, "force off")).to eq("409")      # a forged one is refused, even for the saved value
+          expect(say(allowed, "force off")).to eq("409")     # a forged one is refused, even for the saved value
           expect(say(allowed, "force on")).to eq("409")
         ensure
           stop(allowed)
