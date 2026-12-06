@@ -379,18 +379,29 @@ https_only: false
 ##
 ## The other administrator settings of the preferences (pages_enabled,
 ## captcha_enabled, login_enabled, registration_enabled,
-## statistics_enabled, modified_source_code_url and the default home and
-## feed menu of default_user_preferences) are saved as follows:
+## statistics_enabled, modified_source_code_url, allow_clear_watch_history
+## and the default home and feed menu of default_user_preferences) are
+## saved as follows:
+## - only the settings the administrator changed in the form (compared
+##   with the values it was shown with) are saved: a form opened before
+##   another administrator's change doesn't revert it. The form carries a
+##   CSRF token of the session; an expired or older form is refused and
+##   nothing is changed;
 ## - the settings set by an INVIDIOUS_<SETTING> environment variable, and
 ##   all of them when the configuration is passed in INVIDIOUS_CONFIG, are
-##   only changed in the running process (they are never written);
+##   only changed in the running process (they are never written); the
+##   deprecated INVIDIOUS_POPULAR_ENABLED counts for pages_enabled.popular
+##   unless this file sets pages_enabled.popular itself;
 ## - the others are written, only the keys that changed, in place, to the
 ##   file the configuration was loaded from (this file, or
 ##   INVIDIOUS_CONFIG_FILE): comments and other settings are kept, nothing
 ##   else is added (in particular no value of an environment variable);
 ##   the file is replaced atomically (temporary file in the same directory,
 ##   then renamed) under a lock of its directory, then the change applies;
-##   if that fails, nothing is changed. The file and its directory must be
+##   the new file keeps the owner, group, mode and ACL entries (extended
+##   attributes) of the old one, otherwise (e.g. the file belongs to
+##   another user than Invidious, or the system isn't Linux) it isn't
+##   replaced; if that fails, nothing is changed. The file and its directory must be
 ##   writable by Invidious: with Docker, mount the directory, not the file
 ##   alone (a mounted file can't be replaced, the save then fails). They
 ##   are only changed in the process that saved them until the others
@@ -581,6 +592,7 @@ https_only: false
 ## Server-wide settings:
 ##   - pages_enabled (popular, trending, search)
 ##   - descriptions_enabled
+##   - allow_clear_watch_history
 ##   - captcha_enabled
 ##   - login_enabled
 ##   - registration_enabled

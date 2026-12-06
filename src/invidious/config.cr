@@ -243,6 +243,14 @@ class Config
   # from the preferences (stored in the database), unless set by
   # INVIDIOUS_DESCRIPTIONS_ENABLED (always used).
   property descriptions_enabled : Bool = true
+
+  # Let the users remove videos from their own watch history (clear it, or
+  # remove one video). When false, only the `admins` can: the other
+  # accounts can't remove anything from it, by any route (web, API,
+  # import), see `Invidious::WatchHistory`. Recording is unchanged.
+  # Administrators change it from their preferences (configuration file,
+  # see `Invidious::AdminSettings`).
+  property allow_clear_watch_history : Bool = true
   # —————————————————————————————————————————————————————————————————————————————————————
 
   property captcha_enabled : Bool = true

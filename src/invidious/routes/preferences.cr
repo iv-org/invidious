@@ -11,6 +11,10 @@ module Invidious::Routes::PreferencesRoute
     # instance settings: not for caches
     if (sid = env.get?("sid").try &.as(String)) && Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User))
       descriptions_csrf_token = Invidious::Descriptions::Policy.csrf_token(sid)
+      # The administrator settings form: its CSRF token and the values it is
+      # rendered with (only the settings changed from them are saved)
+      admin_settings_csrf_token = Invidious::AdminSettings.csrf_token(sid)
+      admin_settings_baseline = Invidious::AdminSettings.baseline
       descriptions_read_only = Invidious::Descriptions::Store.read_only_reason
       descriptions_state = Invidious::Descriptions::Store.state
       Invidious::Descriptions.mark_private(env)
@@ -208,11 +212,28 @@ module Invidious::Routes::PreferencesRoute
       # The instance settings of the administrator section (`admins` is
       # matched without regard to case, as everywhere else): written to the
       # configuration file, then applied, before anything else is saved; on
-      # failure nothing is changed. See `Invidious::AdminSettings`.
+      # failure nothing is changed. Only the settings changed from the
+      # values the form was rendered with are saved (a stale form doesn't
+      # revert another administrator's change), with a CSRF token of the
+      # session. Other accounts can't change them: their form has no
+      # administrator section and these fields are ignored. See
+      # `Invidious::AdminSettings`.
       if Invidious::RestrictedMode.admin?(user)
+        begin
+          sid = env.get?("sid").try(&.as(String)) || raise "no session"
+          Invidious::Helpers::Tokens.validate_request(
+            env.params.body[Invidious::AdminSettings::CSRF_FIELD]?, sid, env.request, HMAC_KEY)
+        rescue
+          return Errors.error_template(403, "preferences_admin_settings_invalid_token")
+        end
+
         admin_settings = Invidious::AdminSettings::Values.from_form(env.params.body, CONFIG)
         begin
-          Invidious::AdminSettings.save(admin_settings)
+          changed = Invidious::AdminSettings.changes(admin_settings, env.params.body)
+          Invidious::AdminSettings.save(admin_settings, changed: changed)
+        rescue ex : Invidious::AdminSettings::StaleForm
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(409, "preferences_admin_settings_invalid_token")
         rescue ex : Invidious::AdminSettings::Error
           LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
           return Errors.error_template(500, "preferences_admin_settings_save_failed")

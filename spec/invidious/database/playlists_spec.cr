@@ -365,7 +365,7 @@ Spectator.describe Invidious::Database::Playlists do
       missing = "#{seed(0)}missing"
       expect {
         Invidious::User::Import.append_imported_video(video(missing, "newvideo001", 73), "Deleted list")
-      }.to raise_error(ImportInterruptedException, /"Deleted list" was deleted while it was being imported/)
+      }.to raise_error(ImportInterruptedException, /"Deleted list" was deleted while it was being imported: that playlist and the videos already imported into it are gone\. .*the other data it had already imported is kept/)
       expect(PlaylistSpec.rows(missing)).to be_empty
     end
   end

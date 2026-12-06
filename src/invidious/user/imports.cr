@@ -90,8 +90,9 @@ struct Invidious::User
       return if Invidious::Database::Playlists.append_video(playlist_video)
 
       raise ImportInterruptedException.new(
-        "The playlist \"#{title}\" was deleted while it was being imported. " \
-        "The import was interrupted: what was imported before is kept, the rest was not imported."
+        "The playlist \"#{title}\" was deleted while it was being imported: " \
+        "that playlist and the videos already imported into it are gone. " \
+        "The import was interrupted: the other data it had already imported is kept, the rest was not imported."
       )
     end
 

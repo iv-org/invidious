@@ -22,16 +22,29 @@ require "yaml"
 # written, in particular not `config/config.yml`).
 #
 # Writes (`.save`):
-# - only the keys of the changed settings are written, from the values the
-#   administrator submitted, in place in the file (`.update_text`): comments,
-#   other settings and credentials are kept byte for byte, nothing of the
-#   running configuration (environment variables included) is serialized;
+# - only the settings the administrator changed are written: those that
+#   differ from the values their form was rendered with (`.baseline`, sent
+#   back with the form). A setting the form didn't change keeps the value of
+#   the file, even if another administrator changed it after this form was
+#   rendered (a stale form never reverts it). The deprecated
+#   INVIDIOUS_POPULAR_ENABLED counts as an environment variable of
+#   `pages_enabled.popular` unless the file sets that key itself (the same
+#   precedence as `Config.load`);
+# - only these keys are written, from the values the administrator
+#   submitted, in place in the file (`.update_text`): comments, other
+#   settings and credentials are kept byte for byte, nothing of the running
+#   configuration (environment variables included) is serialized;
 # - the result must load to the configuration of the file with only these
 #   settings changed, otherwise nothing is written;
 # - the file is replaced atomically (temporary file in the same directory,
 #   fsync, rename), under a lock of its directory shared by the processes
 #   of the host (`flock`), and read under that lock: concurrent saves are
 #   serialized and each one is applied to the latest file;
+# - the new file keeps the owner, group, mode (special bits included) and
+#   extended attributes (POSIX ACL entries, SELinux label...) of the file it
+#   replaces; when they can't all be set and checked on the temporary file
+#   (e.g. the file belongs to another user than the service, or the
+#   platform isn't Linux), nothing is replaced;
 # - the settings are applied to the running process only once written; on
 #   failure (`Error`) nothing is written nor applied.
 #
@@ -48,7 +61,27 @@ module Invidious::AdminSettings
   TOP_KEYS = {
     "default_user_preferences", "pages_enabled", "captcha_enabled",
     "login_enabled", "registration_enabled", "statistics_enabled", "modified_source_code_url",
+    "allow_clear_watch_history",
   }
+
+  # Deprecated keys whose environment variable sets one of these settings:
+  # INVIDIOUS_POPULAR_ENABLED sets `pages_enabled.popular` unless the file
+  # sets it (see `Config#process_deprecation`)
+  DEPRECATED_ENV_KEYS = {"popular_enabled"}
+
+  POPULAR = ["pages_enabled", "popular"]
+
+  # The hidden fields of the administrator form: the values it was
+  # rendered with (`.baseline`) and its CSRF token (`.csrf_token`)
+  BASELINE_FIELD = "admin_settings_baseline"
+  CSRF_FIELD     = "admin_settings_csrf_token"
+  # Only valid for the preferences form (`POST /preferences`)
+  CSRF_SCOPE = ":preferences"
+
+  # The form isn't a complete administrator form of this version (no or
+  # unexpected `BASELINE_FIELD`): nothing can be told apart, nothing is saved
+  class StaleForm < Error
+  end
 
   # How long a save waits for another one (other process) to finish
   LOCK_TIMEOUT = 10.seconds
@@ -68,9 +101,10 @@ module Invidious::AdminSettings
     @@env_overrides = env_overrides.to_set
   end
 
-  # The `TOP_KEYS` set by an environment variable (`INVIDIOUS_<KEY>`)
+  # The `TOP_KEYS` and `DEPRECATED_ENV_KEYS` set by an environment variable
+  # (`INVIDIOUS_<KEY>`)
   def env_overrides_from(env = ENV) : Set(String)
-    TOP_KEYS.select { |key| env.has_key?("INVIDIOUS_#{key.upcase}") }.to_set
+    (TOP_KEYS.to_a + DEPRECATED_ENV_KEYS.to_a).select { |key| env.has_key?("INVIDIOUS_#{key.upcase}") }.to_set
   end
 
   # The configuration file, nil when there is none (inline configuration)
@@ -90,6 +124,19 @@ module Invidious::AdminSettings
   # Whether *key* (top-level) is written to the configuration file
   def persisted?(key : String) : Bool
     !@@path.nil? && !env_override?(key)
+  end
+
+  # Whether the setting *path* is written to the configuration file whose
+  # configuration is *file* (without the environment variables): not when
+  # an environment variable sets it, including INVIDIOUS_POPULAR_ENABLED
+  # for `pages_enabled.popular` while the file doesn't set that key (it
+  # would then win over the environment variable at the next start)
+  def persisted_path?(path : Array(String), file : Config) : Bool
+    return false if !persisted?(path[0])
+    if path == POPULAR && env_override?("popular_enabled")
+      return file.pages_enabled_present && file.pages_enabled.popular_present?
+    end
+    return true
   end
 
   # The configuration file itself (symbolic links followed, the link is
@@ -119,9 +166,45 @@ module Invidious::AdminSettings
     getter registration_enabled : Bool
     getter statistics_enabled : Bool
     getter modified_source_code_url : String?
+    getter allow_clear_watch_history : Bool
 
     def initialize(*, @default_home, @feed_menu, @pages_enabled, @captcha_enabled, @login_enabled,
-                   @registration_enabled, @statistics_enabled, @modified_source_code_url)
+                   @registration_enabled, @statistics_enabled, @modified_source_code_url,
+                   @allow_clear_watch_history = true)
+    end
+
+    # The settings of *config*
+    def self.of(config : Config) : Values
+      preferences = config.default_user_preferences
+      new(
+        default_home: preferences.default_home,
+        feed_menu: preferences.feed_menu.dup,
+        pages_enabled: config.pages_enabled,
+        captcha_enabled: config.captcha_enabled,
+        login_enabled: config.login_enabled,
+        registration_enabled: config.registration_enabled,
+        statistics_enabled: config.statistics_enabled,
+        modified_source_code_url: config.modified_source_code_url.presence,
+        allow_clear_watch_history: config.allow_clear_watch_history,
+      )
+    end
+
+    # Each setting: path in the file (top-level key, child key) and value
+    # (JSON, a valid YAML flow node)
+    def entries : Array({Array(String), String})
+      [
+        {["default_user_preferences", "default_home"], @default_home.to_json},
+        {["default_user_preferences", "feed_menu"], @feed_menu.to_json},
+        {["pages_enabled", "trending"], @pages_enabled.trending.to_json},
+        {POPULAR, @pages_enabled.popular.to_json},
+        {["pages_enabled", "search"], @pages_enabled.search.to_json},
+        {["captcha_enabled"], @captcha_enabled.to_json},
+        {["login_enabled"], @login_enabled.to_json},
+        {["registration_enabled"], @registration_enabled.to_json},
+        {["statistics_enabled"], @statistics_enabled.to_json},
+        {["modified_source_code_url"], @modified_source_code_url.to_json},
+        {["allow_clear_watch_history"], @allow_clear_watch_history.to_json},
+      ]
     end
 
     # The administrator section of the preferences form *body*, as it has
@@ -148,45 +231,73 @@ module Invidious::AdminSettings
         registration_enabled: checked.call("registration_enabled"),
         statistics_enabled: checked.call("statistics_enabled"),
         modified_source_code_url: body["modified_source_code_url"]?.presence,
+        allow_clear_watch_history: checked.call("allow_clear_watch_history"),
       )
     end
 
-    # Sets these settings in *config*, only those of the *only* top-level
-    # keys when given
-    def apply(config : Config, only : Set(String)? = nil) : Nil
-      wanted = ->(key : String) { only.nil? || only.includes?(key) }
-      if wanted.call("default_user_preferences")
-        preferences = config.default_user_preferences
-        preferences.default_home = @default_home
-        preferences.feed_menu = @feed_menu.dup
-        config.default_user_preferences = preferences
-      end
-      config.pages_enabled = @pages_enabled if wanted.call("pages_enabled")
-      config.captcha_enabled = @captcha_enabled if wanted.call("captcha_enabled")
-      config.login_enabled = @login_enabled if wanted.call("login_enabled")
-      config.registration_enabled = @registration_enabled if wanted.call("registration_enabled")
-      config.statistics_enabled = @statistics_enabled if wanted.call("statistics_enabled")
-      config.modified_source_code_url = @modified_source_code_url if wanted.call("modified_source_code_url")
+    # The paths of the settings that differ from *other*
+    def changed_from(other : Values) : Set(Array(String))
+      before = other.entries.to_h
+      entries.reject { |(path, value)| before[path] == value }.map(&.[0]).to_set
+    end
+
+    # Sets the settings *paths* (all of them when nil) in *config*
+    def apply(config : Config, paths : Set(Array(String))? = nil) : Nil
+      wanted = ->(path : Array(String)) { paths.nil? || paths.includes?(path) }
+      preferences = config.default_user_preferences
+      preferences.default_home = @default_home if wanted.call(["default_user_preferences", "default_home"])
+      preferences.feed_menu = @feed_menu.dup if wanted.call(["default_user_preferences", "feed_menu"])
+      config.default_user_preferences = preferences
+
+      pages = config.pages_enabled
+      popular = wanted.call(POPULAR)
+      config.pages_enabled = PagesEnabled.new(
+        trending: wanted.call(["pages_enabled", "trending"]) ? @pages_enabled.trending : pages.trending,
+        popular: popular ? @pages_enabled.popular : pages.popular,
+        search: wanted.call(["pages_enabled", "search"]) ? @pages_enabled.search : pages.search,
+        popular_present: popular || pages.popular_present?,
+      )
+      config.captcha_enabled = @captcha_enabled if wanted.call(["captcha_enabled"])
+      config.login_enabled = @login_enabled if wanted.call(["login_enabled"])
+      config.registration_enabled = @registration_enabled if wanted.call(["registration_enabled"])
+      config.statistics_enabled = @statistics_enabled if wanted.call(["statistics_enabled"])
+      config.modified_source_code_url = @modified_source_code_url if wanted.call(["modified_source_code_url"])
+      config.allow_clear_watch_history = @allow_clear_watch_history if wanted.call(["allow_clear_watch_history"])
     end
   end
 
   # The settings of *config*: path in the file (top-level key, child key)
   # and value (JSON, a valid YAML flow node)
   def snapshot(config : Config) : Array({Array(String), String})
-    preferences = config.default_user_preferences
-    pages = config.pages_enabled
-    [
-      {["default_user_preferences", "default_home"], preferences.default_home.to_json},
-      {["default_user_preferences", "feed_menu"], preferences.feed_menu.to_json},
-      {["pages_enabled", "trending"], pages.trending.to_json},
-      {["pages_enabled", "popular"], pages.popular.to_json},
-      {["pages_enabled", "search"], pages.search.to_json},
-      {["captcha_enabled"], config.captcha_enabled.to_json},
-      {["login_enabled"], config.login_enabled.to_json},
-      {["registration_enabled"], config.registration_enabled.to_json},
-      {["statistics_enabled"], config.statistics_enabled.to_json},
-      {["modified_source_code_url"], config.modified_source_code_url.to_json},
-    ]
+    Values.of(config).entries
+  end
+
+  # The values the administrator form is rendered with (`BASELINE_FIELD`),
+  # from *config*
+  def baseline(config : Config = CONFIG) : String
+    Values.of(config).entries.to_h { |(path, value)| {path.join('.'), value} }.to_json
+  end
+
+  # The settings changed by the form *body*: those that differ from the
+  # values it was rendered with (`BASELINE_FIELD`). Raises `StaleForm`
+  # without a complete baseline of this version.
+  def changes(values : Values, body : HTTP::Params) : Set(Array(String))
+    raw = body[BASELINE_FIELD]? || raise StaleForm.new("the form has no baseline")
+    baseline = begin
+      JSON.parse(raw).as_h.transform_values(&.as_s)
+    rescue ex
+      raise StaleForm.new("the baseline of the form can't be read (#{ex.class})")
+    end
+    entries = values.entries
+    if baseline.keys.sort != entries.map(&.[0].join('.')).sort
+      raise StaleForm.new("the baseline of the form isn't one of this version")
+    end
+    entries.reject { |(path, value)| baseline[path.join('.')] == value }.map(&.[0]).to_set
+  end
+
+  # CSRF token for the administrator form of the session *sid*
+  def csrf_token(sid : String, key : String = HMAC_KEY) : String
+    Invidious::Helpers::Tokens.generate_response(sid, {CSRF_SCOPE}, key, 2.hours)
   end
 
   # The configuration of the file contents *text*, as it is loaded (without
@@ -197,23 +308,22 @@ module Invidious::AdminSettings
     return config
   end
 
-  # Writes the settings of *values* that differ from the configuration file
-  # (persisted ones only), then applies all of them to *config*. Raises
-  # `Error` (nothing written nor applied) on failure. Error messages don't
-  # contain the file contents.
-  def save(values : Values, config : Config = CONFIG) : Nil
+  # Writes the settings *changed* (all of them when nil) of *values* that
+  # differ from the configuration file (persisted ones only), then applies
+  # the *changed* ones to *config*. Raises `Error` (nothing written nor
+  # applied) on failure. Error messages don't contain the file contents.
+  def save(values : Values, config : Config = CONFIG, *, changed : Set(Array(String))? = nil) : Nil
     @@mutex.synchronize do
       if @@path
-        persisted = TOP_KEYS.select { |key| persisted?(key) }.to_set
         target = target_path || raise Error.new("no configuration file")
-        with_lock(File.dirname(target)) { write(target, values, persisted) }
+        with_lock(File.dirname(target)) { write(target, values, changed) }
       end
 
-      values.apply(config)
+      values.apply(config, changed)
     end
   end
 
-  private def write(target : String, values : Values, persisted : Set(String)) : Nil
+  private def write(target : String, values : Values, changed : Set(Array(String))?) : Nil
     text = begin
       File.read(target)
     rescue ex : File::Error | IO::Error
@@ -226,7 +336,8 @@ module Invidious::AdminSettings
     rescue ex
       raise Error.new("the configuration file can't be loaded (#{ex.class})")
     end
-    values.apply(wanted, persisted)
+    paths = values.entries.map(&.[0]).select { |path| changed.nil? || changed.includes?(path) }
+    values.apply(wanted, paths.select { |path| persisted_path?(path, current) }.to_set)
 
     before = snapshot(current).to_h
     changes = snapshot(wanted).reject { |(path, value)| before[path] == value }
@@ -247,15 +358,29 @@ module Invidious::AdminSettings
     replace(target, updated)
   end
 
-  # Replaces the file *target* by *text*, atomically
+  # Called with the temporary file just before it replaces the
+  # configuration file (specs: a failure at that point)
+  # :nodoc:
+  class_property before_replace : Proc(String, Nil)? = nil
+
+  # Replaces the file *target* by *text*, atomically, keeping its owner,
+  # group, mode and extended attributes (`Metadata`)
   private def replace(target : String, text : String) : Nil
     dir = File.dirname(target)
     temp = File.join(dir, ".#{File.basename(target)}.#{Random::Secure.hex(8)}.tmp")
     begin
-      File.open(temp, "w", perm: File.info(target).permissions) do |file|
+      original = Metadata.read(target)
+      # Owner only until the metadata of the target is set and checked
+      File.open(temp, "w", perm: 0o600) do |file|
         file.print(text)
+        file.flush
+        original.apply(file)
         file.fsync
       end
+      if Metadata.read(temp) != original
+        raise Error.new("the owner, group, mode or ACL of the configuration file can't be kept")
+      end
+      @@before_replace.try &.call(temp)
       File.rename(temp, target)
       File.open(dir, "r", &.fsync) rescue nil
     rescue ex : File::Error | IO::Error
@@ -263,6 +388,124 @@ module Invidious::AdminSettings
     ensure
       File.delete?(temp) rescue nil
     end
+  end
+
+  # The owner, group, mode (special bits included) and extended attributes
+  # (POSIX ACL entries, SELinux label...) of a file
+  struct Metadata
+    getter owner : String
+    getter group : String
+    getter mode : Int32
+    getter xattrs : Hash(String, Bytes)
+
+    def initialize(@owner, @group, @mode, @xattrs)
+    end
+
+    def ==(other : Metadata) : Bool
+      owner == other.owner && group == other.group && mode == other.mode && xattrs == other.xattrs
+    end
+
+    # Raises `Error` when they can't be read (not Linux: the extended
+    # attributes can't be read, so they can't be kept)
+    def self.read(path : String) : Metadata
+      info = File.info(path, follow_symlinks: false)
+      new(info.owner_id, info.group_id, mode_of(info), Xattr.read(path))
+    end
+
+    def self.mode_of(info : File::Info) : Int32
+      mode = info.permissions.value.to_i32
+      mode |= 0o4000 if info.flags.set_user?
+      mode |= 0o2000 if info.flags.set_group?
+      mode |= 0o1000 if info.flags.sticky?
+      mode
+    end
+
+    # Sets them on the open *file* (the temporary file). Raises `Error` when
+    # one can't be set.
+    def apply(file : File) : Nil
+      current = File.info(file.path, follow_symlinks: false)
+      begin
+        if current.owner_id != owner || current.group_id != group
+          file.chown(owner.to_i, group.to_i)
+        end
+      rescue ex : File::Error
+        raise Error.new("the owner and group of the configuration file can't be kept (#{ex.class})")
+      end
+      Xattr.copy(xattrs, file)
+      # After chown (clears the setuid and setgid bits) and the ACL (the
+      # mode sets its mask)
+      file.chmod(mode)
+    end
+  end
+
+  # Extended attributes, Linux only (`listxattr(2)`, `getxattr(2)`...)
+  # :nodoc:
+  module Xattr
+    extend self
+
+    {% if flag?(:linux) %}
+      lib LibXattr
+        fun listxattr(path : LibC::Char*, list : LibC::Char*, size : LibC::SizeT) : LibC::SSizeT
+        fun getxattr(path : LibC::Char*, name : LibC::Char*, value : Void*, size : LibC::SizeT) : LibC::SSizeT
+        fun fsetxattr(fd : LibC::Int, name : LibC::Char*, value : Void*, size : LibC::SizeT, flags : LibC::Int) : LibC::Int
+        fun fremovexattr(fd : LibC::Int, name : LibC::Char*) : LibC::Int
+      end
+
+      def read(path : String) : Hash(String, Bytes)
+        names(path).to_h { |name| {name, value(path, name)} }
+      end
+
+      # Makes the extended attributes of *file* exactly *wanted*
+      def copy(wanted : Hash(String, Bytes), file : File) : Nil
+        current = read(file.path)
+        (current.keys - wanted.keys).each do |name|
+          if LibXattr.fremovexattr(file.fd, name) != 0
+            raise Error.new("an extended attribute of the configuration file can't be removed (#{Errno.value})")
+          end
+        end
+        wanted.each do |name, value|
+          next if current[name]? == value
+          if LibXattr.fsetxattr(file.fd, name, value.to_unsafe.as(Void*), value.size, 0) != 0
+            raise Error.new("an extended attribute (ACL) of the configuration file can't be kept (#{Errno.value})")
+          end
+        end
+      end
+
+      private def names(path : String) : Array(String)
+        loop do
+          size = LibXattr.listxattr(path, nil, 0)
+          # A file system without extended attributes (nor ACL in them)
+          return [] of String if size < 0 && Errno.value == Errno::EOPNOTSUPP
+          raise Error.new("the extended attributes can't be read (#{Errno.value})") if size < 0
+          return [] of String if size == 0
+          buffer = Bytes.new(size)
+          read = LibXattr.listxattr(path, buffer.to_unsafe.as(LibC::Char*), buffer.size)
+          next if read < 0 && Errno.value == Errno::ERANGE # changed meanwhile
+          raise Error.new("the extended attributes can't be read (#{Errno.value})") if read < 0
+          return String.new(buffer[0, read]).split('\0', remove_empty: true)
+        end
+      end
+
+      private def value(path : String, name : String) : Bytes
+        loop do
+          size = LibXattr.getxattr(path, name, nil, 0)
+          raise Error.new("an extended attribute can't be read (#{Errno.value})") if size < 0
+          buffer = Bytes.new(size)
+          read = LibXattr.getxattr(path, name, buffer.to_unsafe.as(Void*), buffer.size)
+          next if read < 0 && Errno.value == Errno::ERANGE
+          raise Error.new("an extended attribute can't be read (#{Errno.value})") if read < 0
+          return buffer[0, read]
+        end
+      end
+    {% else %}
+      def read(path : String) : Hash(String, Bytes)
+        raise Error.new("the ACL of the configuration file can't be kept on this platform")
+      end
+
+      def copy(wanted : Hash(String, Bytes), file : File) : Nil
+        raise Error.new("the ACL of the configuration file can't be kept on this platform")
+      end
+    {% end %}
   end
 
   # Runs the block under the lock of *dir*, shared with the other processes
@@ -491,7 +734,11 @@ module Invidious::AdminSettings
           raise Error.new("unexpected indentation") if indent.empty? || !indent.each_char.all?(' ')
           edits << {first.line_start, first.line_start, missing.join { |(child, value)| "#{indent}#{child}: #{value}\n" }}
         else
-          separator = mapping.entries.empty? ? "" : ", "
+          # A trailing comma (`{trending: true,}`) is reused
+          last = mapping.entries.last?
+          gap = last ? text.byte_slice(last.value_end, mapping.end_start - last.value_end) : ""
+          trailing = gap.gsub(/#[^\n]*/, "").includes?(',') # not in a comment
+          separator = last.nil? ? "" : (trailing ? " " : ", ")
           edits << {mapping.end_start, mapping.end_start, separator + missing.join(", ") { |(child, value)| "#{child}: #{value}" }}
         end
       elsif entry.null?

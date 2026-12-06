@@ -7,8 +7,9 @@ class InfoException < Exception
 end
 
 # An import that stopped part way: a playlist being imported was deleted
-# before all of its videos were added. The data imported before it is kept,
-# the rest of the import isn't done.
+# before all of its videos were added. That playlist is gone, with the
+# videos already imported into it (deleted with it); the other data the
+# import had already written is kept, the rest of the import isn't done.
 class ImportInterruptedException < InfoException
 end
 

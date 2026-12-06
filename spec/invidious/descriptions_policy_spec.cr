@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../disposable_pg_helper"
 require "file_utils"
 require "../../src/invidious/exceptions.cr"
 require "../../src/invidious/jobs.cr"
@@ -114,117 +115,55 @@ end
 private def values_of(config : Config, *, login : Bool? = nil,
                       statistics : Bool? = nil, popular : Bool? = nil, search : Bool? = nil,
                       feed_menu : Array(String)? = nil, default_home : String? = "",
-                      source : String? = "") : AdminSettings::Values
+                      source : String? = "", captcha : Bool? = nil, allow_clear : Bool? = nil) : AdminSettings::Values
   pages = config.pages_enabled
   AdminSettings::Values.new(
     default_home: default_home == "" ? config.default_user_preferences.default_home : default_home,
     feed_menu: feed_menu || config.default_user_preferences.feed_menu,
     pages_enabled: PagesEnabled.new(trending: pages.trending, popular: popular.nil? ? pages.popular : popular,
       search: search.nil? ? pages.search : search),
-    captcha_enabled: config.captcha_enabled,
+    captcha_enabled: captcha.nil? ? config.captcha_enabled : captcha,
     login_enabled: login.nil? ? config.login_enabled : login,
     registration_enabled: config.registration_enabled,
     statistics_enabled: statistics.nil? ? config.statistics_enabled : statistics,
     modified_source_code_url: source == "" ? config.modified_source_code_url : source,
+    allow_clear_watch_history: allow_clear.nil? ? config.allow_clear_watch_history : allow_clear,
   )
 end
 
-# Fresh, isolated PostgreSQL fixtures for the database examples. Nothing is
-# ever dropped, truncated or deleted: each example gets its own new, empty,
-# named database (`iv_desc_spec_<pid>_<random>`) created on a throwaway
-# server given by IV_DESCRIPTIONS_SPEC_PG, and checked (name, marker
-# comment, no tables) before anything is written to it. The databases are
-# left behind: discard the throwaway server afterwards.
-#
-#   docker run -d --rm --name iv-desc-spec-pg -p 127.0.0.1:55432:5432 \
-#     -e POSTGRES_PASSWORD=spec-only postgres:16-alpine
-#   IV_DESCRIPTIONS_SPEC_PG=postgres://postgres:spec-only@127.0.0.1:55432/postgres \
-#     crystal spec spec/invidious/descriptions_policy_spec.cr
-#   docker stop iv-desc-spec-pg
-#
-# Refused (the examples fail, nothing is written): a host other than the
-# loopback, a query string other than sslmode, or a server whose
-# administration database has tables of its own (an existing database).
-private module DescriptionsPgFixture
-  ENV_KEY  = "IV_DESCRIPTIONS_SPEC_PG"
-  PREFIX   = "iv_desc_spec_"
-  NAME     = /\Aiv_desc_spec_[0-9]+_[0-9a-f]{16}\z/
-  MARKER   = "invidious descriptions spec fixture "
-  LOOPBACK = {"localhost", "127.0.0.1", "::1", "[::1]"}
-
-  class Refused < Exception
-  end
-
-  record Fixture, name : String, url : String
-
-  # The throwaway server's URL, or a `Refused` error
-  def self.admin_uri(raw : String) : URI
-    uri = URI.parse(raw)
-    raise Refused.new("#{ENV_KEY}: postgres:// URL expected") unless {"postgres", "postgresql"}.includes?(uri.scheme)
-    raise Refused.new("#{ENV_KEY}: loopback host only (throwaway server)") unless LOOPBACK.includes?(uri.host.to_s.downcase)
-    if query = uri.query
-      unless URI::Params.parse(query).all? { |key, _| key == "sslmode" }
-        raise Refused.new("#{ENV_KEY}: only sslmode is accepted in the query string")
-      end
-    end
-    raise Refused.new("#{ENV_KEY}: administration database expected in the path") if uri.path.lchop("/").empty?
-    uri
-  end
-
-  # The URL of the fixture database *name* on the server of *admin*
-  def self.url_for(admin : URI, name : String) : String
-    raise Refused.new("not a fixture name: #{name}") unless NAME.matches?(name)
-    uri = admin.dup
-    uri.path = "/#{name}"
-    uri.to_s
-  end
-
-  def self.user_tables(db : DB::Database) : Int64
-    db.query_one("SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')", as: Int64)
-  end
-
-  # A new, empty database, verified before it is returned
-  def self.create(raw : String) : Fixture
-    admin = admin_uri(raw)
-    name = "#{PREFIX}#{Process.pid}_#{Random::Secure.hex(8)}"
-    url = url_for(admin, name)
-    DB.open(admin.to_s) do |db|
-      raise Refused.new("#{ENV_KEY}: the administration database has tables, not a throwaway server") unless user_tables(db) == 0
-      db.exec(%(CREATE DATABASE "#{name}" TEMPLATE template0))
-      db.exec(%(COMMENT ON DATABASE "#{name}" IS '#{MARKER}#{name}'))
-    end
-    DB.open(url) { |db| verify!(db, name, empty: true) }
-    Fixture.new(name, url)
-  end
-
-  # *db* is the fixture database *name* (and empty, with *empty*)
-  def self.verify!(db : DB::Database, name : String, *, empty : Bool) : Nil
-    raise Refused.new("not a fixture name: #{name}") unless NAME.matches?(name)
-    current, comment = db.query_one(<<-SQL, as: {String, String?})
-      SELECT current_database(), shobj_description(d.oid, 'pg_database')
-      FROM pg_catalog.pg_database d WHERE d.datname = current_database()
-      SQL
-    raise Refused.new("connected to #{current}, not the fixture #{name}") unless current == name
-    raise Refused.new("#{name} has no fixture marker") unless comment == "#{MARKER}#{name}"
-    raise Refused.new("#{name} is not empty") if empty && user_tables(db) != 0
-  end
-
-  # *url* (given to a worker) is a fixture database
-  def self.verify_url!(url : String) : Nil
-    DB.open(url) { |db| verify!(db, URI.parse(url).path.lchop("/"), empty: false) }
-  end
+# Runs `getfacl` (ACL entries of *path*, without the header), nil when the
+# tool or ACLs aren't available
+private def acl_of(path : String) : String?
+  output = IO::Memory.new
+  status = Process.run("getfacl", {"--omit-header", "--absolute-names", "--numeric", path}, output: output, error: Process::Redirect::Close)
+  status.success? ? output.to_s : nil
+rescue File::NotFoundError | IO::Error
+  nil
 end
 
+private def setfacl(*args : String) : Bool
+  Process.run("setfacl", args, output: Process::Redirect::Close, error: Process::Redirect::Close).success?
+rescue File::NotFoundError | IO::Error
+  false
+end
+
+# Fresh, isolated PostgreSQL fixtures for the database examples: each
+# example gets its own new, empty, named database (`iv_desc_spec_<pid>_<random>`)
+# on a throwaway server given by IV_DESCRIPTIONS_SPEC_PG, see
+# `DisposablePg` (spec/disposable_pg_helper.cr) for the procedure and what
+# is refused. Nothing is ever dropped, truncated or deleted.
+private alias DescriptionsPgFixture = DisposablePg
+private DESCRIPTIONS_FIXTURE = "iv_desc_spec_"
+
 # Another Invidious process (this spec binary, run again) using the same
-# fixture database (`DescriptionsPgFixture`): started with the inline configuration
-# of the worker, it answers each line read with the current
-# `descriptions_enabled` value (as for each request, see `RequestHandler`),
-# or saves the value given on the line ("save true").
+# fixture database (`DisposablePg`): started with an inline configuration
+# (INVIDIOUS_CONFIG) and its own environment only, loaded by `Config.load`
+# as Invidious does (environment variables included), it answers each line
+# read with the current `descriptions_enabled` value (as for each request,
+# see `RequestHandler`), or saves the value given on the line ("save true").
 if worker_db = ENV["IV_DESCRIPTIONS_SPEC_WORKER_DB"]?
-  worker_config = AdminSettings.load_text(ENV["IV_DESCRIPTIONS_SPEC_WORKER_CONFIG"])
-  configure_file(nil, inline: true)
-  Store.configure(env_override: ENV.has_key?(Store::ENV_KEY))
-  DescriptionsPgFixture.verify_url!(worker_db) # a fixture database only
+  worker_config = Config.load         # also configures AdminSettings and Store
+  DisposablePg.verify_url!(worker_db) # a fixture database only
   Store.backend = Store::DatabaseBackend.new(DB.open(worker_db))
   STDOUT.puts "ready"
   STDOUT.flush
@@ -318,6 +257,21 @@ Spectator.describe Invidious::AdminSettings do
 
       flow = AdminSettings.update_text("pages_enabled: {trending: true}\n", [change("pages_enabled.search", false)])
       expect(flow).to eq("pages_enabled: {trending: true, search: false}\n")
+    end
+
+    it "reuses the trailing comma of a flow mapping, keeps empty and comma-less ones valid" do
+      {
+        "pages_enabled: {trending: true,}\n"         => "pages_enabled: {trending: true, search: false}\n",
+        "pages_enabled: {trending: true , }\n"       => "pages_enabled: {trending: true ,  search: false}\n",
+        "pages_enabled: {trending: true}\n"          => "pages_enabled: {trending: true, search: false}\n",
+        "pages_enabled: {}\n"                        => "pages_enabled: {search: false}\n",
+        "pages_enabled: {trending: true # a, b\n}\n" => "pages_enabled: {trending: true # a, b\n, search: false}\n",
+      }.each do |text, expected|
+        updated = AdminSettings.update_text(text, [change("pages_enabled.search", false)])
+        expect(updated).to eq(expected)
+        expect(AdminSettings.load_text(updated).pages_enabled.search).to eq(false)
+        expect(AdminSettings.load_text(updated).pages_enabled.trending).to eq(true)
+      end
     end
 
     it "appends the settings the file doesn't have" do
@@ -415,12 +369,138 @@ Spectator.describe Invidious::AdminSettings do
       expect(AdminSettings.load_text(File.read(path)).statistics_enabled).to eq(true)
     end
 
-    it "changes nothing when the file can't be written" do
+    it "changes nothing when the file can't be written (permissions)" do
       File.chmod(dir, 0o500)
       File.chmod(path, 0o440)
+      # A process that bypasses the permissions (CAP_DAC_OVERRIDE, root)
+      # can still write: the next example fails the replacement instead
+      writable = begin
+        File.write(File.join(dir, ".probe"), "")
+        true
+      rescue File::Error
+        false
+      end
+      skip "this process can write to a read-only directory (privileged)" if writable
       expect { AdminSettings.save(values_of(config, login: false), config) }.to raise_error(AdminSettings::Error)
       expect(config.login_enabled).to eq(true)
       expect(File.read(path)).to eq(CONFIG_TEXT)
+    end
+
+    it "changes nothing when the file can't be replaced, whatever the privileges of the process" do
+      AdminSettings.before_replace = ->(temp : String) { raise File::Error.new("replacement refused (spec)", file: temp) }
+      begin
+        expect { AdminSettings.save(values_of(config, login: false), config) }.to raise_error(AdminSettings::Error)
+      ensure
+        AdminSettings.before_replace = nil
+      end
+      expect(config.login_enabled).to eq(true)
+      expect(File.read(path)).to eq(CONFIG_TEXT)
+      expect(Dir.children(dir)).to eq(["custom-config.yml"]) # no temporary file left
+    end
+
+    it "keeps the owner, group and mode (special bits included) of the file" do
+      groups = `id -G`.split.map(&.to_i)
+      other = groups.find { |gid| gid != groups.first }
+      File.chown(path, gid: other) if other # not the primary group of the process
+      File.chmod(path, 0o2640)
+      before = File.info(path)
+      AdminSettings.save(values_of(config, login: false), config)
+      after = File.info(path)
+      expect(AdminSettings.load_text(File.read(path)).login_enabled).to eq(false)
+      expect({after.owner_id, after.group_id, after.permissions.value, after.flags.set_group?})
+        .to eq({before.owner_id, before.group_id, 0o640, true})
+    end
+
+    it "keeps the ACL entries of the file, and doesn't add the default ACL of the directory" do
+      skip "no ACL support (getfacl/setfacl, file system)" unless setfacl("-m", "u:65534:r", path)
+      before = acl_of(path).not_nil!
+      expect(before).to contain("user:65534:r--")
+      # A new file of the directory would get this entry
+      skip "no default ACL support" unless setfacl("-d", "-m", "u:65533:rw", dir)
+      AdminSettings.save(values_of(config, login: false), config)
+      expect(AdminSettings.load_text(File.read(path)).login_enabled).to eq(false)
+      expect(acl_of(path)).to eq(before)
+
+      setfacl("-b", path) # no ACL: none is added
+      plain = acl_of(path)
+      AdminSettings.save(values_of(config, login: true), config)
+      expect(acl_of(path)).to eq(plain)
+      expect(acl_of(path)).not_to contain("65533")
+    end
+
+    it "writes allow_clear_watch_history like the other settings (default true), env override never written" do
+      expect(config.allow_clear_watch_history).to eq(true)
+      AdminSettings.save(values_of(config, allow_clear: false), config)
+      expect(config.allow_clear_watch_history).to eq(false)
+      expect(File.read(path)).to eq(CONFIG_TEXT + "allow_clear_watch_history: false\n")
+
+      configure_file(path, AdminSettings.env_overrides_from({"INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY" => "false"}))
+      AdminSettings.save(values_of(config, allow_clear: true), config)
+      expect(config.allow_clear_watch_history).to eq(true)
+      expect(File.read(path)).to eq(CONFIG_TEXT + "allow_clear_watch_history: false\n")
+    end
+
+    it "keeps the other administrator's changes when two stale forms are saved, in both orders" do
+      {true, false}.each do |search_first|
+        File.write(path, CONFIG_TEXT)
+        running = AdminSettings.load_text(CONFIG_TEXT)
+        rendered = AdminSettings::Values.of(running) # both forms rendered now
+        # One turns Search off, the other changes CAPTCHA, statistics,
+        # the source URL and allow_clear_watch_history
+        search = values_of(running, search: false)
+        others = values_of(running, captcha: false, statistics: true, source: "https://other.invalid/fork", allow_clear: false)
+        saves = [search, others]
+        saves.reverse! unless search_first
+        saves.each { |values| AdminSettings.save(values, running, changed: values.changed_from(rendered)) }
+
+        {AdminSettings.load_text(File.read(path)), running}.each do |result|
+          expect(result.pages_enabled.search).to eq(false)
+          expect(result.captcha_enabled).to eq(false)
+          expect(result.statistics_enabled).to eq(true)
+          expect(result.modified_source_code_url).to eq("https://other.invalid/fork")
+          expect(result.allow_clear_watch_history).to eq(false)
+          expect(result.login_enabled).to eq(true)
+          expect(result.pages_enabled.trending).to eq(true)
+        end
+      end
+    end
+
+    it "only takes the settings the form changed (baseline), refuses a form without a valid baseline" do
+      rendered = AdminSettings.baseline(config)
+      body = HTTP::Params.new
+      body[AdminSettings::BASELINE_FIELD] = rendered
+      values = values_of(config, search: false, login: false)
+      expect(AdminSettings.changes(values, body)).to eq(Set{["pages_enabled", "search"], ["login_enabled"]})
+      expect(AdminSettings.changes(values_of(config), body)).to be_empty
+
+      ["", "not json", "{}", %({"login_enabled": "true"}), rendered.sub(%("login_enabled"), %("other_setting"))].each do |broken|
+        body[AdminSettings::BASELINE_FIELD] = broken
+        expect { AdminSettings.changes(values, body) }.to raise_error(AdminSettings::StaleForm)
+      end
+      expect { AdminSettings.changes(values, HTTP::Params.new) }.to raise_error(AdminSettings::StaleForm)
+    end
+
+    it "never writes Popular while only INVIDIOUS_POPULAR_ENABLED sets it, Trending and Search stay writable" do
+      configure_file(path, AdminSettings.env_overrides_from({"INVIDIOUS_POPULAR_ENABLED" => "false"}))
+      running = AdminSettings.load_text(CONFIG_TEXT)
+      running.pages_enabled = running.pages_enabled.copy_with(popular: false) # the environment value
+      values = values_of(running, captcha: false, search: false)
+      AdminSettings.save(values, running) # every setting of the form
+      text = File.read(path)
+      expect(text).not_to contain("popular")
+      expect(AdminSettings.load_text(text).pages_enabled.search).to eq(false)
+      expect(AdminSettings.load_text(text).captcha_enabled).to eq(false)
+      expect(running.pages_enabled.popular).to eq(false)
+
+      # Changed by the administrator: applied in the process only
+      AdminSettings.save(values_of(running, popular: true), running)
+      expect(running.pages_enabled.popular).to eq(true)
+      expect(File.read(path)).not_to contain("popular")
+
+      # When the file sets it, it wins over the variable: it is written
+      File.write(path, CONFIG_TEXT.sub("trending: true # kept", "trending: true # kept\n  popular: true"))
+      AdminSettings.save(values_of(running, popular: false), running)
+      expect(AdminSettings.load_text(File.read(path)).pages_enabled.popular).to eq(false)
     end
 
     it "changes nothing when the file can't be updated safely" do
@@ -581,6 +661,16 @@ Spectator.describe "descriptions database fixtures" do
     end
   end
 
+  it "refuses a server that isn't a throwaway one, before creating anything" do
+    expect(DisposablePg.server_problem(0, ["postgres", "template0", "template1"], 0)).to be_nil
+    expect(DisposablePg.server_problem(0, ["iv_desc_spec_42_0123456789abcdef", "postgres", "template0", "template1"], 0)).to be_nil
+    # An empty administration database next to an application database
+    expect(DisposablePg.server_problem(0, ["invidious", "postgres", "template0", "template1"], 0)).not_to be_nil
+    expect(DisposablePg.server_problem(1, ["postgres", "template0", "template1"], 0)).not_to be_nil
+    expect(DisposablePg.server_problem(0, ["postgres", "template0", "template1"], 1)).not_to be_nil # an application role
+    expect { DisposablePg.create("postgres://u@127.0.0.1/postgres", "iv_other_") }.to raise_error(DisposablePg::Refused)
+  end
+
   it "builds fixture URLs for fixture names only" do
     admin = DescriptionsPgFixture.admin_uri("postgres://u:p@127.0.0.1:55432/postgres?sslmode=disable")
     expect(DescriptionsPgFixture.url_for(admin, "iv_desc_spec_42_0123456789abcdef"))
@@ -596,10 +686,32 @@ end
 Spectator.describe "descriptions_enabled in the database" do
   let(db_url) { ENV[DescriptionsPgFixture::ENV_KEY]? }
 
+  # Started with its own environment only (`clear_env`): nothing of the
+  # parent's (INVIDIOUS_DESCRIPTIONS_ENABLED, INVIDIOUS_CONFIG_FILE...),
+  # *env* added. Waits for it to be ready (`Config.load` may print
+  # warnings first).
   private def worker(url : String, config_text : String, env = {} of String => String) : Process
-    Process.new(Process.executable_path.not_nil!,
-      env: {"IV_DESCRIPTIONS_SPEC_WORKER_DB" => url, "IV_DESCRIPTIONS_SPEC_WORKER_CONFIG" => config_text}.merge(env),
-      input: :pipe, output: :pipe, error: :inherit)
+    process = Process.new(Process.executable_path.not_nil!,
+      env: {"IV_DESCRIPTIONS_SPEC_WORKER_DB" => url, "INVIDIOUS_CONFIG" => config_text}.merge(env),
+      clear_env: true, input: :pipe, output: :pipe, error: :inherit)
+    begin
+      20.times do
+        line = process.output.gets
+        raise "the worker stopped before it was ready" if line.nil?
+        return process if line == "ready"
+      end
+      raise "the worker wasn't ready"
+    rescue ex
+      stop(process)
+      raise ex
+    end
+  end
+
+  # A synthetic inline configuration for a worker (no file, as with the
+  # standard docker-compose.yml); its database URL is never used (the
+  # worker uses its fixture database)
+  private def inline(extra = "") : String
+    "hmac_key: \"synthetic\"\ndatabase_url: postgres://unused.invalid/unused\n#{extra}"
   end
 
   private def say(process : Process, line : String) : String
@@ -609,13 +721,14 @@ Spectator.describe "descriptions_enabled in the database" do
   end
 
   private def stop(process : Process)
-    process.input.close
+    process.input.close rescue nil
+    process.terminate rescue nil unless process.terminated?
     process.wait
   end
 
   # A new, empty, verified fixture database (never an existing one)
   private def fresh(url : String, & : DB::Database ->)
-    fixture = DescriptionsPgFixture.create(url)
+    fixture = DescriptionsPgFixture.create(url, DESCRIPTIONS_FIXTURE)
     DB.open(fixture.url) do |db|
       DescriptionsPgFixture.verify!(db, fixture.name, empty: true)
       yield db
@@ -690,32 +803,31 @@ Spectator.describe "descriptions_enabled in the database" do
   it "is shared by processes with an inline configuration, kept across restarts, env first" do
     raw = db_url
     skip "IV_DESCRIPTIONS_SPEC_PG not set" if raw.nil?
-    fixture = DescriptionsPgFixture.create(raw)
+    fixture = DescriptionsPgFixture.create(raw, DESCRIPTIONS_FIXTURE)
     url = fixture.url
     DB.open(url) do |db|
       DescriptionsPgFixture.verify!(db, fixture.name, empty: true)
       db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) }
     end
-    inline = "hmac_key: \"synthetic\"\n" # standard docker-compose.yml: INVIDIOUS_CONFIG, no file
 
-    first, second = worker(url, inline), worker(url, inline)
+    # Each started worker is stopped, even when the next one can't start
+    workers = [] of Process
     begin
-      expect(first.output.gets).to eq("ready")
-      expect(second.output.gets).to eq("ready")
+      workers << worker(url, inline)
+      workers << worker(url, inline)
+      first, second = workers
       expect(say(second, "request")).to eq("true") # nothing saved: configuration default
 
       expect(say(first, "save false")).to eq("saved")
       expect(say(second, "request")).to eq("false") # next request of the other process
       expect(say(first, "request")).to eq("false")
     ensure
-      stop(first)
-      stop(second)
+      workers.each { |process| stop(process) }
     end
 
     # Restart, with a configuration that says true: the saved value wins
-    restarted = worker(url, "descriptions_enabled: true\n")
+    restarted = worker(url, inline("descriptions_enabled: true\n"))
     begin
-      expect(restarted.output.gets).to eq("ready")
       expect(say(restarted, "request")).to eq("false")
       expect(say(restarted, "save true")).to eq("saved")
       expect(say(restarted, "request")).to eq("true")
@@ -723,12 +835,21 @@ Spectator.describe "descriptions_enabled in the database" do
       stop(restarted)
     end
 
-    # INVIDIOUS_DESCRIPTIONS_ENABLED=false wins over the saved true, can't save
-    overridden = worker(url, "descriptions_enabled: false\n", {Store::ENV_KEY => "false"})
+    # INVIDIOUS_DESCRIPTIONS_ENABLED=false (parsed by `Config.load`) wins
+    # over the saved true and over the configuration (true): only the
+    # environment value can give false here. It can't be saved.
+    overridden = worker(url, inline("descriptions_enabled: true\n"), {Store::ENV_KEY => "false"})
     begin
-      expect(overridden.output.gets).to eq("ready")
       expect(say(overridden, "request")).to eq("false")
       expect(say(overridden, "save true")).to eq("refused")
+    ensure
+      stop(overridden)
+    end
+    # The same with INVIDIOUS_DESCRIPTIONS_ENABLED=true over a configuration
+    # that says false
+    overridden = worker(url, inline("descriptions_enabled: false\n"), {Store::ENV_KEY => "true"})
+    begin
+      expect(say(overridden, "request")).to eq("true")
     ensure
       stop(overridden)
     end

@@ -293,6 +293,9 @@
 
             <% if Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User)) %>
                 <legend><%= I18n.translate(locale, "preferences_category_admin") %></legend>
+                <%# Only the settings changed from these values are saved (`Invidious::AdminSettings`) %>
+                <input type="hidden" name="<%= Invidious::AdminSettings::BASELINE_FIELD %>" value="<%= HTML.escape(admin_settings_baseline.to_s) %>">
+                <input type="hidden" name="<%= Invidious::AdminSettings::CSRF_FIELD %>" value="<%= HTML.escape(admin_settings_csrf_token.to_s) %>">
 
                 <div class="pure-control-group">
                     <label for="admin_default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
@@ -363,6 +366,12 @@
                 <div class="pure-control-group">
                     <label for="statistics_enabled"><%= I18n.translate(locale, "Report statistics: ") %></label>
                     <input name="statistics_enabled" id="statistics_enabled" type="checkbox" <% if CONFIG.statistics_enabled %>checked<% end %>>
+                </div>
+
+                <div class="pure-control-group">
+                    <label for="allow_clear_watch_history"><%= I18n.translate(locale, "preferences_allow_clear_watch_history_label") %></label>
+                    <input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" <% if CONFIG.allow_clear_watch_history %>checked<% end %>>
+                    <span class="preference-description"><%= I18n.translate(locale, "preferences_allow_clear_watch_history_description") %></span>
                 </div>
 
                 <div class="pure-control-group">
