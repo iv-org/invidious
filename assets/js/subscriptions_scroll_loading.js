@@ -12,14 +12,18 @@
         }
 
         var page = parseInt(sentinel.getAttribute('data-page') || '1', 10);
-        var max_results = sentinel.getAttribute('data-max-results') || '';
+        var max_results = parseInt(sentinel.getAttribute('data-max-results') || '', 10);
         var has_more = sentinel.getAttribute('data-has-more') === 'true';
         var is_loading = false;
         var retry_timer = null;
 
+        if (!isNaN(max_results) && max_results <= 0) {
+            has_more = false;
+        }
+
         function get_url(next_page) {
             var url = '/feed/subscriptions?format=html&page=' + next_page;
-            if (max_results) {
+            if (max_results > 0) {
                 url += '&max_results=' + encodeURIComponent(max_results);
             }
             return url;
@@ -37,6 +41,15 @@
             if (error_message) {
                 error_message.hidden = true;
             }
+        }
+
+        function acknowledge_notifications(ids) {
+            if (!ids || ids.length === 0) {
+                return;
+            }
+
+            var url = '/feed/subscriptions?format=html&ack_notifications=' + encodeURIComponent(ids.join(','));
+            helpers.xhr('GET', url, {retries: 3, entity_name: 'notification acknowledgement'}, {});
         }
 
         function init_item_handlers(root) {
@@ -96,6 +109,8 @@
                         items.insertAdjacentHTML('beforeend', content_html);
                         init_item_handlers(items);
                     }
+
+                    acknowledge_notifications(response ? response.notificationIds : null);
 
                     page = next_page;
                     has_more = response && response.hasMore === true;
