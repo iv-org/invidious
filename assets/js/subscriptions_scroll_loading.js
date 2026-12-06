@@ -17,6 +17,7 @@
         var notifications_acked = parseInt(sentinel.getAttribute('data-notifications-acked') || '0', 10);
         var is_loading = false;
         var retry_timer = null;
+        var pending_batch = null;
 
         if (isNaN(notifications_acked) || notifications_acked < 0) {
             notifications_acked = 0;
@@ -73,6 +74,42 @@
             });
         }
 
+        function finish_pending_batch(batch) {
+            if (pending_batch !== batch) {
+                return;
+            }
+
+            pending_batch = null;
+
+            if (batch.content_html && batch.content_html !== '') {
+                items.insertAdjacentHTML('beforeend', batch.content_html);
+                init_item_handlers(items);
+            }
+
+            page = batch.page;
+            has_more = batch.has_more;
+
+            if (!has_more) {
+                observer.disconnect();
+                sentinel.hidden = true;
+            }
+
+            is_loading = false;
+            if (loading) loading.hidden = true;
+            rearm_observer();
+        }
+
+        function acknowledge_pending_batch() {
+            var batch = pending_batch;
+            if (!batch) {
+                return;
+            }
+
+            acknowledge_notifications(batch.notification_ids, batch.notifications_acked_after, function () {
+                finish_pending_batch(batch);
+            });
+        }
+
         function init_item_handlers(root) {
             root.querySelectorAll('[data-onsubmit="return_false"]').forEach(function (el) {
                 el.onsubmit = function () { return false; };
@@ -120,32 +157,24 @@
             hide_error();
             if (loading) loading.hidden = false;
 
+            if (pending_batch) {
+                acknowledge_pending_batch();
+                return;
+            }
+
             var next_page = page + 1;
 
             helpers.xhr('GET', get_url(next_page), {}, {
                 on200: function (response) {
-                    var content_html = response ? response.contentHtml : null;
-                    var notification_ids = response ? response.notificationIds : null;
-                    var notifications_acked_after = response ? response.notificationsAcked : null;
+                    pending_batch = {
+                        page: next_page,
+                        content_html: response ? response.contentHtml : null,
+                        notification_ids: response ? response.notificationIds : null,
+                        notifications_acked_after: response ? response.notificationsAcked : null,
+                        has_more: response && response.hasMore === true
+                    };
 
-                    acknowledge_notifications(notification_ids, notifications_acked_after, function () {
-                        if (content_html && content_html !== '') {
-                            items.insertAdjacentHTML('beforeend', content_html);
-                            init_item_handlers(items);
-                        }
-
-                        page = next_page;
-                        has_more = response && response.hasMore === true;
-
-                        if (!has_more) {
-                            observer.disconnect();
-                            sentinel.hidden = true;
-                        }
-
-                        is_loading = false;
-                        if (loading) loading.hidden = true;
-                        rearm_observer();
-                    });
+                    acknowledge_pending_batch();
                 },
                 onNon200: handle_error,
                 onError: handle_error,
