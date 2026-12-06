@@ -1,6 +1,11 @@
 {% skip_file if flag?(:api_only) %}
 
 module Invidious::Routes::PreferencesRoute
+  # Called just before the account's preferences are saved by `update`
+  # (specs: a failure at that point)
+  # :nodoc:
+  class_property before_personal_save : Proc(Nil)? = nil
+
   def self.show(env)
     preferences = env.get("preferences").as(Preferences)
     locale = preferences.locale
@@ -226,6 +231,8 @@ module Invidious::Routes::PreferencesRoute
       # preferences. The file and the database can't be written atomically:
       # when a later step fails, the page says what was saved and what wasn't
       # (nothing is undone, nothing is retried).
+      # Whether administrator settings changed by this form were applied
+      admin_applied = false
       if Invidious::RestrictedMode.admin?(user)
         sid = env.get?("sid").try(&.as(String))
         begin
@@ -255,7 +262,10 @@ module Invidious::Routes::PreferencesRoute
           return Errors.error_template(409, ex.reason)
         rescue ex : Invidious::AdminPolicies::Unavailable
           return Errors.error_template(503, ex.notice)
-        rescue ex : Invidious::AdminSettings::Error | Invidious::AdminPolicies::Error
+        rescue ex : Invidious::AdminPolicies::Error
+          LOGGER.error("preferences: administrator settings not saved, descriptions_enabled/allow_clear_watch_history: #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_policies_save_failed")
+        rescue ex : Invidious::AdminSettings::Error
           LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
           return Errors.error_template(500, "preferences_admin_settings_save_failed")
         end
@@ -273,8 +283,9 @@ module Invidious::Routes::PreferencesRoute
           LOGGER.error("preferences: descriptions_enabled/allow_clear_watch_history, #{ex.message}")
           return Errors.error_template(500, "preferences_admin_policies_save_unknown")
         rescue ex : Invidious::AdminPolicies::Error
-          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
-          return Errors.error_template(500, "preferences_admin_settings_save_failed")
+          # Known not written (the transaction didn't commit)
+          LOGGER.error("preferences: administrator settings not saved, descriptions_enabled/allow_clear_watch_history: #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_policies_save_failed")
         end
 
         begin
@@ -284,10 +295,22 @@ module Invidious::Routes::PreferencesRoute
           # The database settings of the form were saved: say so
           return Errors.error_template(500, policies.empty? ? "preferences_admin_settings_save_failed" : "preferences_admin_settings_save_partial")
         end
+        admin_applied = !policies.empty? || !changed.empty?
       end
 
       user.preferences = preferences
-      Invidious::Database::Users.update_preferences(user)
+      begin
+        @@before_personal_save.try &.call
+        Invidious::Database::Users.update_preferences(user)
+      rescue ex
+        # Without an administrator setting changed by this form, the error
+        # page as before. Otherwise those settings are in place (nothing is
+        # undone): say so, the account's preferences may or may not have
+        # been saved.
+        raise ex if !admin_applied
+        LOGGER.error("preferences: the account's preferences may not have been saved after the administrator settings (#{ex.class})")
+        return Errors.error_template(500, "preferences_admin_settings_personal_unknown")
+      end
     else
       host = env.get("header_x-forwarded-host")
       if alt = CONFIG.alternative_domains.index(host)

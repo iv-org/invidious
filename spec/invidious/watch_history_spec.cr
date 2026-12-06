@@ -161,9 +161,13 @@ private class MemoryPolicy < Invidious::WatchHistory::Store::Backend
   getter reads = 0
   getter writes = 0
 
+  # Reads after this many fail (the database lost between the checks and
+  # the save)
+  property fail_reads_after : Int32? = nil
+
   def read : Bool?
     @reads += 1
-    raise IO::Error.new("database unavailable (#{DETAIL})") if failing?
+    raise IO::Error.new("database unavailable (#{DETAIL})") if failing? || fail_reads_after.try { |count| @reads > count }
     raise Invidious::WatchHistory::Store::MissingTable.new if missing?
     @saved
   end
@@ -906,10 +910,69 @@ Spectator.describe "allow_clear_watch_history" do
         Invidious::AdminSettings.before_replace = nil
       end
       expect(result.status).to eq(500)
-      expect(result.body).to contain("were saved, but the other administrator settings couldn't be saved")
+      expect(result.body).to contain("are in place (nothing was undone), but the other administrator settings couldn't be saved")
+      expect(result.body).not_to contain("were saved")
       expect(policy.saved).to eq(false) # kept, not undone
       expect(File.read(path)).to eq(file_text)
       expect(CONFIG.statistics_enabled).to eq(!wanted)
+    end
+
+    it "says the database settings weren't saved, not the configuration file, when the database fails before writing (500)" do
+      policy.saved = true
+      policy.fail_reads_after = 1 # the checks read it, the save can't
+      before = file_identity
+      form = hand_form({WHStore::KEY => "on:"}, CONFIG.statistics_enabled ? [] of String : ["statistics_enabled"])
+      form.delete_all("statistics_enabled") if CONFIG.statistics_enabled
+      result = post(admin, form)
+      expect(result.status).to eq(500)
+      expect(result.body).to contain("couldn't be saved to the database. Nothing was changed.")
+      expect(result.body).not_to contain("configuration file")
+      expect(result.body).not_to contain(MemoryPolicy::DETAIL)
+      expect(policy.writes).to eq(0)
+      expect(policy.saved).to eq(true)
+      expect(file_identity).to eq(before)
+      expect(CONFIG.statistics_enabled).to eq(statistics)
+    end
+
+    it "never says nothing was changed once one database setting was written (500, may or may not)" do
+      policy.saved = true
+      descriptions.saved = false
+      policy.fail_reads_after = 1
+      # Both changed: descriptions_enabled is written first, then the other one can't be read
+      result = post(admin, hand_form({WHStore::KEY => "on:", "descriptions_enabled" => "off:"}, ["descriptions_enabled"]))
+      expect(result.status).to eq(500)
+      expect(result.body).to contain("may or may not have been saved")
+      expect(result.body).not_to contain("Nothing was changed")
+      expect(result.body).not_to contain(MemoryPolicy::DETAIL)
+      expect(descriptions.saved).to eq(true) # kept, not undone
+      expect(policy.writes).to eq(0)
+    end
+
+    it "says the administrator settings are in place when the account's preferences then fail (500, nothing undone)" do
+      detail = "spec-personal-detail"
+      Invidious::Routes::PreferencesRoute.before_personal_save = Proc(Nil).new { raise IO::Error.new("synthetic failure (#{detail})") }
+      begin
+        policy.saved = true
+        result = post(admin, hand_form({WHStore::KEY => "on:"}))
+        expect(result.status).to eq(500)
+        expect(result.body).to contain("The administrator settings you changed are in place (nothing was undone), but your own preferences may not have been saved.")
+        expect(result.body).not_to contain(detail)
+        expect(policy.saved).to eq(false)
+        expect(policy.writes).to eq(1)
+
+        # Already the wanted value (another administrator): nothing written,
+        # the same truthful page (in place, not "saved")
+        result = post(admin, hand_form({WHStore::KEY => "on:"}))
+        expect(result.status).to eq(500)
+        expect(result.body).to contain("are in place")
+        expect(policy.writes).to eq(1)
+
+        # No administrator setting changed: the error as before
+        expect_raises(IO::Error) { post(admin, hand_form({WHStore::KEY => "off:"})) }
+        expect_raises(IO::Error) { post(member, WH.form(locale: "en-US")) }
+      ensure
+        Invidious::Routes::PreferencesRoute.before_personal_save = nil
+      end
     end
 
     it "refuses before writing anything when the configuration file can't be written (preflight)" do
@@ -945,6 +1008,7 @@ Spectator.describe "allow_clear_watch_history" do
         expect(page.status).to eq(200)
         expect(page.body).to contain(%(<input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" checked>))
         expect(page.body).to contain(%(<input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" checked>))
+        expect(page.body).not_to contain("admin_policies_status") # nothing locked: no status
         document = XML.parse_html(page.body)
         main = document.xpath_node(%q(//form[starts-with(@action, "/preferences")])).not_nil!
         # One button: "Save preferences"; no control belongs to another form
@@ -1068,6 +1132,15 @@ Spectator.describe "allow_clear_watch_history" do
         page = WH.call("GET", "/preferences", admin).body
         expect(page).to contain("config/sql/watch_history_setting.sql") # in the checkbox's title
         expect(page).not_to contain(%(class="preference-description" id="allow_clear_watch_history))
+        # And in the status of the page that the disabled checkbox refers to,
+        # its row unchanged (label, checkbox)
+        document = XML.parse_html(page)
+        status = document.xpath_node(%q(//*[@id="admin_policies_status"][@role="status"])).not_nil!
+        expect(status.xpath_node(%q(.//*[@id="allow_clear_watch_history_status"])).not_nil!.content).to contain("config/sql/watch_history_setting.sql")
+        expect(status.xpath_node(%q(.//*[@id="descriptions_enabled_status"]))).to be_nil
+        checkbox = document.xpath_node(%q(//input[@id="allow_clear_watch_history"])).not_nil!
+        expect(checkbox["aria-describedby"]).to eq("allow_clear_watch_history_status")
+        expect(checkbox.parent.not_nil!.children.select(&.element?).map(&.name)).to eq(["label", "input"])
         action, form = WH.page_form
         form.delete_all("statistics_enabled")
         expect(WH.call("POST", action, admin, form: form).status).to eq(302) # the rest is saved
@@ -1812,6 +1885,15 @@ Spectator.describe "allow_clear_watch_history" do
       expect(view.scan("<form").size).to eq(1)
       expect(view.scan(%(type="submit")).size).to eq(1)
       expect(view).not_to contain("preferences_allow_clear_watch_history_description")
+      # Why a checkbox is disabled: its title, and one status of the page
+      # (conditional), not text next to it
+      status = view.index!(%(<div id="admin_policies_status" role="status">))
+      expect(view.rindex!("<% if descriptions_locked || watch_history_locked %>", status)).to be < status
+      expect(status < view.index!(%(id="search_enabled"))).to eq(true)
+      expect(view).to contain(%(aria-describedby="allow_clear_watch_history_status"))
+      expect(view).to contain(%(<p id="allow_clear_watch_history_status">))
+      expect(view).to contain(%(aria-describedby="descriptions_enabled_status"))
+      expect(view).to contain(%(<p id="descriptions_enabled_status">))
 
       locale = JSON.parse(File.read(File.join(ROOT, "locales/en-US.json")))
       {"preferences_watch_history_policy_read_only_env", "preferences_watch_history_policy_unavailable",

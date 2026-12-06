@@ -281,16 +281,21 @@ module Invidious::AdminPolicies
   end
 
   # Storage other than one database (tests): each setting compared, then
-  # written, one after the other
+  # written, one after the other (not atomic: once one is written, a later
+  # failure is `OutcomeUnknown`, never "nothing written")
   private def commit_each(changes : Array(Change), config : Config) : Nil
+    written = false
     changes.each do |change|
       backend = change.field == Descriptions::Store::KEY ? Descriptions::Store.backend : WatchHistory::Store.backend
-      row = begin
-        backend.read_versioned
+      begin
+        row = backend.read_versioned
+        next if !write?(change, row.try(&.[0]), row.try(&.[1]), storage(change.field, config)[2])
       rescue ex
+        raise OutcomeUnknown.new("partly saved (#{ex.class})") if written
+        raise ex if ex.is_a?(Error)
         raise Error.new("not saved (#{ex.class})")
       end
-      next if !write?(change, row.try(&.[0]), row.try(&.[1]), storage(change.field, config)[2])
+      written = true
       begin
         backend.write(change.to)
       rescue ex

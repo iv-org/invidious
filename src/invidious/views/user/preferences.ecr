@@ -304,6 +304,22 @@
                 <input type="hidden" name="<%= Invidious::AdminPolicies::SIGNATURE_FIELD %>" value="<%= HTML.escape(admin_policies_signature.to_s) %>">
                 <% end %>
 
+                <%# Why a database setting's checkbox is disabled: one status for the page (the checkboxes stay plain rows, as "Search enabled:") %>
+                <% descriptions_control = admin_policies.try &.[Invidious::Descriptions::Store::KEY]? %>
+                <% watch_history_control = admin_policies.try &.[Invidious::WatchHistory::Store::KEY]? %>
+                <% descriptions_locked = (descriptions_control && descriptions_control.editable? && admin_policies_baseline) ? nil : I18n.translate(locale, descriptions_control.try(&.locked_reason) || "preferences_descriptions_unavailable") %>
+                <% watch_history_locked = (watch_history_control && watch_history_control.editable? && admin_policies_baseline) ? nil : I18n.translate(locale, watch_history_control.try(&.locked_reason) || "preferences_watch_history_policy_unavailable") %>
+                <% if descriptions_locked || watch_history_locked %>
+                <div id="admin_policies_status" role="status">
+                    <% if descriptions_locked %>
+                    <p id="descriptions_enabled_status"><%= HTML.escape(I18n.translate(locale, "preferences_descriptions_enabled_label").strip) %> <%= HTML.escape(descriptions_locked) %></p>
+                    <% end %>
+                    <% if watch_history_locked %>
+                    <p id="allow_clear_watch_history_status"><%= HTML.escape(I18n.translate(locale, "preferences_allow_clear_watch_history_label").strip) %> <%= HTML.escape(watch_history_locked) %></p>
+                    <% end %>
+                </div>
+                <% end %>
+
                 <div class="pure-control-group">
                     <label for="admin_default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
                     <select name="admin_default_home" id="admin_default_home">
@@ -341,11 +357,10 @@
 
                 <div class="pure-control-group">
                     <label for="descriptions_enabled"><%= I18n.translate(locale, "preferences_descriptions_enabled_label") %></label>
-                    <% descriptions_control = admin_policies.try &.[Invidious::Descriptions::Store::KEY]? %>
-                    <% if descriptions_control && descriptions_control.editable? && admin_policies_baseline %>
+                    <% if descriptions_locked.nil? && descriptions_control %>
                     <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" <% if descriptions_control.value %>checked<% end %>>
                     <% else %>
-                    <input id="descriptions_enabled" type="checkbox" disabled <% if descriptions_control.try &.value %>checked<% end %> title="<%= HTML.escape(I18n.translate(locale, descriptions_control.try(&.locked_reason) || "preferences_descriptions_unavailable")) %>">
+                    <input id="descriptions_enabled" type="checkbox" disabled <% if descriptions_control.try &.value %>checked<% end %> title="<%= HTML.escape(descriptions_locked.to_s) %>" aria-describedby="descriptions_enabled_status">
                     <% end %>
                 </div>
 
@@ -371,11 +386,10 @@
 
                 <div class="pure-control-group">
                     <label for="allow_clear_watch_history"><%= I18n.translate(locale, "preferences_allow_clear_watch_history_label") %></label>
-                    <% watch_history_control = admin_policies.try &.[Invidious::WatchHistory::Store::KEY]? %>
-                    <% if watch_history_control && watch_history_control.editable? && admin_policies_baseline %>
+                    <% if watch_history_locked.nil? && watch_history_control %>
                     <input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" <% if watch_history_control.value %>checked<% end %>>
                     <% else %>
-                    <input id="allow_clear_watch_history" type="checkbox" disabled <% if watch_history_control.try &.value %>checked<% end %> title="<%= HTML.escape(I18n.translate(locale, watch_history_control.try(&.locked_reason) || "preferences_watch_history_policy_unavailable")) %>">
+                    <input id="allow_clear_watch_history" type="checkbox" disabled <% if watch_history_control.try &.value %>checked<% end %> title="<%= HTML.escape(watch_history_locked.to_s) %>" aria-describedby="allow_clear_watch_history_status">
                     <% end %>
                 </div>
 
