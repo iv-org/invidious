@@ -19,8 +19,10 @@ module Invidious::Database
     Invidious::Database.check_table("session_ids", SessionId)
     Invidious::Database.check_table("users", User)
     Invidious::Database.check_table("videos", Video)
-    # No struct: only created when missing (see Descriptions::Store)
+    # No struct: only created when missing (see Descriptions::Store and
+    # WatchHistory::Store)
     Invidious::Database.check_table("descriptions_setting")
+    Invidious::Database.check_table("watch_history_setting")
 
     if cfg.cache_annotations
       Invidious::Database.check_table("annotations", Annotation)

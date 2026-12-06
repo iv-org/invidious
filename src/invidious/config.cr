@@ -247,9 +247,10 @@ class Config
   # Let the users remove videos from their own watch history (clear it, or
   # remove one video). When false, only the `admins` can: the other
   # accounts can't remove anything from it, by any route (web, API,
-  # import), see `Invidious::WatchHistory`. Recording is unchanged.
-  # Administrators change it from their preferences (configuration file,
-  # see `Invidious::AdminSettings`).
+  # import), see `Invidious::WatchHistory`. Recording is unchanged. Used
+  # until an administrator saves a value from the preferences (stored in
+  # the database), unless set by INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY
+  # (always used).
   property allow_clear_watch_history : Bool = true
   # —————————————————————————————————————————————————————————————————————————————————————
 
@@ -406,6 +407,10 @@ class Config
     # first, then the administrators' value saved in the database, then the
     # configuration (see `Invidious::Descriptions::Store`)
     Invidious::Descriptions::Store.configure(env_override: ENV.has_key?(Invidious::Descriptions::Store::ENV_KEY))
+    # `allow_clear_watch_history`: the same sources and precedence, an
+    # INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY value first (see
+    # `Invidious::WatchHistory::Store`)
+    Invidious::WatchHistory::Store.configure(env_override: ENV.has_key?(Invidious::WatchHistory::Store::ENV_KEY))
 
     # Update config from env vars (upcased and prefixed with "INVIDIOUS_")
     #

@@ -20,7 +20,8 @@
         <li>a randomly generated token for providing an RSS feed of a user's subscriptions</li>
         <li>a list of video IDs identifying watched videos</li>
     </ul>
-    <% if CONFIG.allow_clear_watch_history %>
+    <%# The current instance-wide value (read for this request), not the one of this process %>
+    <% if Invidious::WatchHistory.allowed? %>
     <p>Users can clear their watch history using the <a href="/clear_watch_history">clear watch history</a> page.</p>
     <% else %>
     <p>On this instance, only the administrators can clear their watch history or remove videos from it. Deleting an account deletes its watch history.</p>

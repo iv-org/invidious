@@ -242,11 +242,11 @@ module Invidious::Routes::Watch
       Invidious::Database::Users.mark_watched(user, id)
     when "mark_unwatched"
       # `allow_clear_watch_history`
-      if !Invidious::WatchHistory.removal_allowed?(user)
+      if refusal = Invidious::WatchHistory.refusal(user)
         if redirect
-          return Errors.error_template(403, Invidious::WatchHistory::REFUSED)
+          return Errors.error_template(refusal.status, refusal.key)
         else
-          return Errors.error_json(403, Invidious::WatchHistory::REFUSED_MESSAGE)
+          return Errors.error_json(refusal.status, refusal.message)
         end
       end
       Invidious::Database::Users.mark_unwatched(user, id)

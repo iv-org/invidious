@@ -540,6 +540,14 @@
     "preferences_admin_settings_save_failed": "The administrator settings couldn't be saved to the configuration file. Nothing was changed.",
     "preferences_admin_settings_invalid_token": "The administrator settings form has expired or is invalid. Reload the preferences and try again. Nothing was changed.",
     "preferences_allow_clear_watch_history_label": "Users can clear their watch history: ",
-    "preferences_allow_clear_watch_history_description": "Instance-wide. When unchecked, only administrators can clear their watch history or remove videos from it (web pages, API). Watch history recording, imports and account deletion are unchanged.",
-    "watch_history_removal_disabled": "On this instance, only the administrators can remove videos from their watch history."
+    "preferences_allow_clear_watch_history_description": "Instance-wide, saved in the database: it applies to every account on its next request and is kept across restarts. When unchecked, only administrators can clear their watch history or remove videos from it (web pages, API). Watch history recording, imports and account deletion are unchanged.",
+    "preferences_watch_history_policy_read_only_env": "Can't be changed here: it is set by the INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY environment variable, which always takes precedence. Change it there.",
+    "preferences_watch_history_policy_save": "Save this setting",
+    "preferences_watch_history_policy_unavailable": "The saved setting can't be read right now: only administrators can remove videos from their watch history until it can.",
+    "preferences_watch_history_policy_missing_table": "The watch_history_setting database table doesn't exist: only administrators can remove videos from their watch history and this setting can't be saved. Create it (restart with check_tables: true, run invidious --migrate, or apply config/sql/watch_history_setting.sql), then reload.",
+    "preferences_watch_history_policy_save_failed": "The watch history setting couldn't be saved. Nothing was changed.",
+    "preferences_watch_history_policy_forbidden": "Only administrators can change this setting.",
+    "preferences_watch_history_policy_invalid_token": "The form has expired or is invalid. Reload the preferences and try again. Nothing was changed.",
+    "watch_history_removal_disabled": "On this instance, only the administrators can remove videos from their watch history.",
+    "watch_history_removal_unavailable": "The instance setting for removing videos from the watch history can't be read right now. Nothing was removed, try again later."
 }

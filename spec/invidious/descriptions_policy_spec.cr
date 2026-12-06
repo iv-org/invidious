@@ -10,6 +10,7 @@ require "../../src/invidious/user/user.cr"
 require "../../src/invidious/restricted_mode.cr"
 require "../../src/invidious/admin_settings.cr"
 require "../../src/invidious/descriptions.cr"
+require "../../src/invidious/watch_history.cr"
 require "../../src/invidious/database/nonces.cr"
 require "../../src/invidious/database/migration.cr"
 require "../../src/invidious/database/migrator.cr"
@@ -115,7 +116,7 @@ end
 private def values_of(config : Config, *, login : Bool? = nil,
                       statistics : Bool? = nil, popular : Bool? = nil, search : Bool? = nil,
                       feed_menu : Array(String)? = nil, default_home : String? = "",
-                      source : String? = "", captcha : Bool? = nil, allow_clear : Bool? = nil) : AdminSettings::Values
+                      source : String? = "", captcha : Bool? = nil) : AdminSettings::Values
   pages = config.pages_enabled
   AdminSettings::Values.new(
     default_home: default_home == "" ? config.default_user_preferences.default_home : default_home,
@@ -127,7 +128,6 @@ private def values_of(config : Config, *, login : Bool? = nil,
     registration_enabled: config.registration_enabled,
     statistics_enabled: statistics.nil? ? config.statistics_enabled : statistics,
     modified_source_code_url: source == "" ? config.modified_source_code_url : source,
-    allow_clear_watch_history: allow_clear.nil? ? config.allow_clear_watch_history : allow_clear,
   )
 end
 
@@ -428,16 +428,21 @@ Spectator.describe Invidious::AdminSettings do
       expect(acl_of(path)).not_to contain("65533")
     end
 
-    it "writes allow_clear_watch_history like the other settings (default true), env override never written" do
-      expect(config.allow_clear_watch_history).to eq(true)
-      AdminSettings.save(values_of(config, allow_clear: false), config)
+    it "never writes nor applies allow_clear_watch_history (database, see WatchHistory::Store)" do
+      config.allow_clear_watch_history = false # differs from the file (default: true)
+      AdminSettings.save(values_of(config, login: false), config)
+      expect(File.read(path)).not_to contain("allow_clear_watch_history")
       expect(config.allow_clear_watch_history).to eq(false)
-      expect(File.read(path)).to eq(CONFIG_TEXT + "allow_clear_watch_history: false\n")
+      expect(AdminSettings::TOP_KEYS).not_to contain("allow_clear_watch_history")
+      expect(AdminSettings.env_overrides_from({"INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY" => "false"})).to be_empty
+      expect(AdminSettings.baseline(config)).not_to contain("allow_clear_watch_history")
 
-      configure_file(path, AdminSettings.env_overrides_from({"INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY" => "false"}))
-      AdminSettings.save(values_of(config, allow_clear: true), config)
-      expect(config.allow_clear_watch_history).to eq(true)
-      expect(File.read(path)).to eq(CONFIG_TEXT + "allow_clear_watch_history: false\n")
+      # A configuration file that sets it (the value used while nothing is
+      # saved in the database) keeps it, byte for byte
+      text = CONFIG_TEXT + "allow_clear_watch_history: false # set by hand\n"
+      File.write(path, text)
+      AdminSettings.save(values_of(config, login: true, statistics: true), config)
+      expect(File.read(path)).to eq(text + "statistics_enabled: true\n")
     end
 
     it "keeps the other administrator's changes when two stale forms are saved, in both orders" do
@@ -445,10 +450,10 @@ Spectator.describe Invidious::AdminSettings do
         File.write(path, CONFIG_TEXT)
         running = AdminSettings.load_text(CONFIG_TEXT)
         rendered = AdminSettings::Values.of(running) # both forms rendered now
-        # One turns Search off, the other changes CAPTCHA, statistics,
-        # the source URL and allow_clear_watch_history
+        # One turns Search off, the other changes CAPTCHA, statistics and
+        # the source URL
         search = values_of(running, search: false)
-        others = values_of(running, captcha: false, statistics: true, source: "https://other.invalid/fork", allow_clear: false)
+        others = values_of(running, captcha: false, statistics: true, source: "https://other.invalid/fork")
         saves = [search, others]
         saves.reverse! unless search_first
         saves.each { |values| AdminSettings.save(values, running, changed: values.changed_from(rendered)) }
@@ -458,7 +463,6 @@ Spectator.describe Invidious::AdminSettings do
           expect(result.captcha_enabled).to eq(false)
           expect(result.statistics_enabled).to eq(true)
           expect(result.modified_source_code_url).to eq("https://other.invalid/fork")
-          expect(result.allow_clear_watch_history).to eq(false)
           expect(result.login_enabled).to eq(true)
           expect(result.pages_enabled.trending).to eq(true)
         end
@@ -761,7 +765,7 @@ Spectator.describe "descriptions_enabled in the database" do
       2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) } }
       expect(backend.read).to be_nil # no row
       2.times { Invidious::Database::Migrator.new(db).migrate }
-      expect(migration_versions(db)).to eq((1_i64..11_i64).to_a) # each once
+      expect(migration_versions(db)).to eq((1_i64..12_i64).to_a) # each once
       backend.write(false)
       backend.write(true)
       expect(backend.read).to eq(true)
@@ -776,7 +780,7 @@ Spectator.describe "descriptions_enabled in the database" do
     fresh(url) do |db|
       backend = Store::DatabaseBackend.new(db)
       2.times { Invidious::Database::Migrator.new(db).migrate }
-      expect(migration_versions(db)).to eq((1_i64..11_i64).to_a) # each once
+      expect(migration_versions(db)).to eq((1_i64..12_i64).to_a) # each once
       expect(backend.read).to be_nil
       2.times { db.using_connection { |conn| conn.as(PG::Connection).exec_all(startup_sql) } }
       expect(backend.read).to be_nil
@@ -1039,7 +1043,7 @@ Spectator.describe "descriptions policy sources" do
     expect(route).not_to contain(%(CONFIG.descriptions_enabled = ))
 
     start = route.index!("def self.update_descriptions")
-    descriptions = route[start...route.index!("def self.toggle_theme", start)]
+    descriptions = route[start...route.index!("def self.update_watch_history", start)]
     expect(descriptions.index!("Descriptions::Policy.apply")).to be < descriptions.index!("Descriptions::Store.save")
     expect(descriptions).not_to contain("AdminSettings")
     expect(descriptions).not_to contain("update_preferences")

@@ -17,6 +17,10 @@ module Invidious::Routes::PreferencesRoute
       admin_settings_baseline = Invidious::AdminSettings.baseline
       descriptions_read_only = Invidious::Descriptions::Store.read_only_reason
       descriptions_state = Invidious::Descriptions::Store.state
+      # `allow_clear_watch_history`: its own form too
+      watch_history_csrf_token = Invidious::WatchHistory::Policy.csrf_token(sid)
+      watch_history_read_only = Invidious::WatchHistory::Store.read_only_reason
+      watch_history_state = Invidious::WatchHistory::Store.state
       Invidious::Descriptions.mark_private(env)
     end
 
@@ -27,9 +31,10 @@ module Invidious::Routes::PreferencesRoute
     locale = env.get("preferences").as(Preferences).locale
     referer = get_referer(env)
 
-    # `descriptions_enabled` (instance-wide) isn't read here, whatever the
-    # form carries: it has its own form (`update_descriptions`), so an older
-    # form (marker included) or an absent checkbox never changes it.
+    # `descriptions_enabled` and `allow_clear_watch_history` (instance-wide)
+    # aren't read here, whatever the form carries: each has its own form
+    # (`update_descriptions`, `update_watch_history`), so an older form
+    # (marker included) or an absent checkbox never changes them.
 
     video_loop = env.params.body["video_loop"]?.try &.as(String)
     video_loop ||= "off"
@@ -275,6 +280,34 @@ module Invidious::Routes::PreferencesRoute
       rescue ex : Invidious::Descriptions::Store::Error
         LOGGER.error("preferences: descriptions_enabled not saved, #{ex.message}")
         return Errors.error_template(500, "preferences_descriptions_save_failed")
+      end
+    end
+
+    env.redirect referer
+  end
+
+  # The administrators' `allow_clear_watch_history`
+  # (`POST /preferences/watch_history`, its own form in the administrator
+  # section): saved alone, shared by every process (database, see
+  # `Invidious::WatchHistory::Store`). Requires the form marker, an
+  # administrator and a CSRF token of their session.
+  def self.update_watch_history(env)
+    referer = get_referer(env)
+    body = env.params.body
+
+    policy = Invidious::WatchHistory::Policy.apply(
+      body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
+    case policy
+    when .forbidden?     then return Errors.error_template(403, "preferences_watch_history_policy_forbidden")
+    when .invalid_token? then return Errors.error_template(403, "preferences_watch_history_policy_invalid_token")
+    when .read_only?     then return Errors.error_template(409, Invidious::WatchHistory::Store.read_only_reason || "preferences_watch_history_policy_read_only_env")
+    when .unavailable?   then return Errors.error_template(503, Invidious::WatchHistory::Store.notice(Invidious::WatchHistory::Store.state) || "preferences_watch_history_policy_unavailable")
+    when .change?
+      begin
+        Invidious::WatchHistory::Store.save(Invidious::WatchHistory::Policy.wanted(body))
+      rescue ex : Invidious::WatchHistory::Store::Error
+        LOGGER.error("preferences: allow_clear_watch_history not saved, #{ex.message}")
+        return Errors.error_template(500, "preferences_watch_history_policy_save_failed")
       end
     end
 

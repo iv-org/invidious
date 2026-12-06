@@ -100,8 +100,8 @@ module Invidious::Routes::API::V1::Authenticated
     user = env.get("user").as(User)
 
     # `allow_clear_watch_history`
-    if !Invidious::WatchHistory.removal_allowed?(user)
-      return Errors.error_json(403, Invidious::WatchHistory::REFUSED_MESSAGE)
+    if refusal = Invidious::WatchHistory.refusal(user)
+      return Errors.error_json(refusal.status, refusal.message)
     end
 
     if !user.preferences.watch_history
@@ -121,8 +121,8 @@ module Invidious::Routes::API::V1::Authenticated
     user = env.get("user").as(User)
 
     # `allow_clear_watch_history`
-    if !Invidious::WatchHistory.removal_allowed?(user)
-      return Errors.error_json(403, Invidious::WatchHistory::REFUSED_MESSAGE)
+    if refusal = Invidious::WatchHistory.refusal(user)
+      return Errors.error_json(refusal.status, refusal.message)
     end
 
     Invidious::Database::Users.clear_watch_history(user)

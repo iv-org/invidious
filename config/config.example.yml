@@ -377,11 +377,13 @@ https_only: false
 ## If the database can't be read, the descriptions are only sent to the
 ## administrators until it can.
 ##
+## allow_clear_watch_history (below) is stored in the database the same
+## way, in its own table and with its own form.
+##
 ## The other administrator settings of the preferences (pages_enabled,
 ## captcha_enabled, login_enabled, registration_enabled,
-## statistics_enabled, modified_source_code_url, allow_clear_watch_history
-## and the default home and feed menu of default_user_preferences) are
-## saved as follows:
+## statistics_enabled, modified_source_code_url and the default home and
+## feed menu of default_user_preferences) are saved as follows:
 ## - only the settings the administrator changed in the form (compared
 ##   with the values it was shown with) are saved: a form opened before
 ##   another administrator's change doesn't revert it. The form carries a
@@ -442,8 +444,46 @@ https_only: false
 ## account deletion (/delete_account deletes the account, its watch
 ## history with it).
 ##
-## Administrators can change it in their preferences (saved like the
-## other administrator settings below). Other accounts can't.
+## Administrators can change it in their preferences (its own form and
+## "Save this setting" button, in the administrator section). Other
+## accounts can't. Their value is stored in the database (table
+## `watch_history_setting`, a single row), so it works the same whether
+## the configuration is this file, INVIDIOUS_CONFIG_FILE or inline
+## INVIDIOUS_CONFIG (as in docker-compose.yml): it is kept across restarts
+## and every process and container that uses the same database applies it
+## on its next request. Nothing is written to the configuration, and the
+## "Save preferences" button never changes it.
+##
+## Which value applies (highest first), read for each request:
+## 1. INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY, whatever its value (false
+##    included): it always wins, the preferences show it read-only and
+##    nothing is read from the database for it;
+## 2. the value saved by an administrator in the preferences;
+## 3. this setting (file or inline configuration), or its default (true),
+##    only as long as no administrator saved a value.
+##
+## The table is created, only when it doesn't exist (nothing saved is
+## changed, it is safe to run again), by any of:
+## - `check_tables: true` (as in docker-compose.yml), at the next start;
+## - psql -v ON_ERROR_STOP=1 -f config/sql/watch_history_setting.sql
+##   (as the database user of Invidious): this table only, without a
+##   restart;
+## - `invidious --migrate` (it also runs the other pending migrations).
+## New Docker databases get it from docker/init-invidious-db.sh.
+##
+## If the saved value can't be read (database error), or the table doesn't
+## exist (an upgraded instance with check_tables off and migrations not
+## run), the setting isn't known: the removals are refused (503) to every
+## account but the administrators until it can be read. The configuration
+## value is not used instead, since a value saved by an administrator
+## can't be told apart from none. Nothing is removed nor changed
+## meanwhile, recording and imports keep working, and the administrators
+## are told why in their preferences (the reason is also logged). To
+## recover: create the table (one of the three ways above; nothing else is
+## needed, the value applies on the next request), or fix the database
+## access. To decide without the database, set
+## INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY (true or false) and restart: the
+## table isn't read then.
 ##
 ## Accepted values: true, false
 ## Default: true

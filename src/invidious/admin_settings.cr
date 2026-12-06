@@ -4,8 +4,9 @@ require "yaml"
 
 # The instance settings the administrators change from their preferences
 # (`POST /preferences`, administrator section), and the only place they are
-# written. `descriptions_enabled` isn't one of them: it has its own form and
-# is stored in the database (`Invidious::Descriptions::Store`).
+# written. `descriptions_enabled` and `allow_clear_watch_history` aren't
+# among them: each has its own form and is stored in the database
+# (`Invidious::Descriptions::Store`, `Invidious::WatchHistory::Store`).
 #
 # Source and precedence (highest first), the same as when the
 # configuration is loaded (`Config.load`):
@@ -61,7 +62,6 @@ module Invidious::AdminSettings
   TOP_KEYS = {
     "default_user_preferences", "pages_enabled", "captcha_enabled",
     "login_enabled", "registration_enabled", "statistics_enabled", "modified_source_code_url",
-    "allow_clear_watch_history",
   }
 
   # Deprecated keys whose environment variable sets one of these settings:
@@ -166,11 +166,9 @@ module Invidious::AdminSettings
     getter registration_enabled : Bool
     getter statistics_enabled : Bool
     getter modified_source_code_url : String?
-    getter allow_clear_watch_history : Bool
 
     def initialize(*, @default_home, @feed_menu, @pages_enabled, @captcha_enabled, @login_enabled,
-                   @registration_enabled, @statistics_enabled, @modified_source_code_url,
-                   @allow_clear_watch_history = true)
+                   @registration_enabled, @statistics_enabled, @modified_source_code_url)
     end
 
     # The settings of *config*
@@ -185,7 +183,6 @@ module Invidious::AdminSettings
         registration_enabled: config.registration_enabled,
         statistics_enabled: config.statistics_enabled,
         modified_source_code_url: config.modified_source_code_url.presence,
-        allow_clear_watch_history: config.allow_clear_watch_history,
       )
     end
 
@@ -203,13 +200,13 @@ module Invidious::AdminSettings
         {["registration_enabled"], @registration_enabled.to_json},
         {["statistics_enabled"], @statistics_enabled.to_json},
         {["modified_source_code_url"], @modified_source_code_url.to_json},
-        {["allow_clear_watch_history"], @allow_clear_watch_history.to_json},
       ]
     end
 
     # The administrator section of the preferences form *body*, as it has
     # always been read (an absent checkbox is off). `descriptions_enabled`
-    # isn't read (see `Descriptions::Policy`).
+    # and `allow_clear_watch_history` aren't read (see `Descriptions::Policy`
+    # and `WatchHistory::Policy`).
     def self.from_form(body : HTTP::Params, config : Config) : Values
       feed_menu = [] of String
       4.times do |index|
@@ -231,7 +228,6 @@ module Invidious::AdminSettings
         registration_enabled: checked.call("registration_enabled"),
         statistics_enabled: checked.call("statistics_enabled"),
         modified_source_code_url: body["modified_source_code_url"]?.presence,
-        allow_clear_watch_history: checked.call("allow_clear_watch_history"),
       )
     end
 
@@ -262,7 +258,6 @@ module Invidious::AdminSettings
       config.registration_enabled = @registration_enabled if wanted.call(["registration_enabled"])
       config.statistics_enabled = @statistics_enabled if wanted.call(["statistics_enabled"])
       config.modified_source_code_url = @modified_source_code_url if wanted.call(["modified_source_code_url"])
-      config.allow_clear_watch_history = @allow_clear_watch_history if wanted.call(["allow_clear_watch_history"])
     end
   end
 
