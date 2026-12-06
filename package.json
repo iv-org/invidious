@@ -1,0 +1,37 @@
+{
+  "name": "invidious",
+  "version": "1.0.0",
+  "description": "NPM dependencies to JavaScript related tasks",
+  "homepage": "https://github.com/iv-org/invidious",
+  "bugs": {
+    "url": "https://github.com/iv-org/invidious/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iv-org/invidious.git"
+  },
+  "license": "AGPL-3.0-only",
+  "author": "Invidious team <contact@invidious.io>",
+  "type": "commonjs",
+  "main": "index.js",
+  "directories": {
+    "lib": "lib"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "browserslist": "^4.29.6",
+    "caniuse-lite": "^1.0.30001830",
+    "es-check": "^9.9.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-compat": "^7.0.2",
+    "eslint-plugin-es-x": "^10.1.0",
+    "eslint-plugin-html": "^8.2.1",
+    "globals": "^17.15.0"
+  },
+  "scripts": {
+    "lint": "eslint ."
+  },
+  "browserslist": [
+    "supports es5 and not ie <= 10"
+  ]
+}

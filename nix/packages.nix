@@ -21,7 +21,10 @@ with pkgs;
   sqlite
   shards
   crystalline # LSP, is not that good, but still useful.
-  ameba # For linting
+  ameba # For linting Crystal Code
+  biome # For linting and formatting JavaScript
+  eslint
+  nodejs
   ameba-ls # LSP for the ameba linter, to get inline messages from ameba
   # Utilities
   nixd # Nixd LSP to format .nix files
