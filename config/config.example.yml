@@ -424,6 +424,33 @@ https_only: false
 #descriptions_enabled: true
 
 ##
+## Let the users remove videos from their own watch history.
+##
+## When false, only the administrators (`admins`, matched without regard
+## to case) can clear their watch history or remove a video from it. For
+## every other account the server refuses (403) the "Clear watch history"
+## page and form (/clear_watch_history), the remove buttons of the history
+## page (/watch_ajax?action=mark_unwatched) and the API
+## (DELETE /api/v1/auth/history and DELETE /api/v1/auth/history/:id);
+## these links and buttons aren't shown. Administrators are exempt for
+## their own history.
+##
+## Unchanged, whatever its value: the recording of the history (each
+## account's "Watch history" preference only stops or resumes the
+## recording, it never removes anything), the imports (they only add
+## videos to the history, merged with it as it is in the database) and the
+## account deletion (/delete_account deletes the account, its watch
+## history with it).
+##
+## Administrators can change it in their preferences (saved like the
+## other administrator settings below). Other accounts can't.
+##
+## Accepted values: true, false
+## Default: true
+##
+#allow_clear_watch_history: true
+
+##
 ## Restricted ("family") mode.
 ##
 ## Explicit opt-in. When enabled, every user that is not listed in

@@ -540,5 +540,6 @@
     "preferences_admin_settings_save_failed": "The administrator settings couldn't be saved to the configuration file. Nothing was changed.",
     "preferences_admin_settings_invalid_token": "The administrator settings form has expired or is invalid. Reload the preferences and try again. Nothing was changed.",
     "preferences_allow_clear_watch_history_label": "Users can clear their watch history: ",
-    "preferences_allow_clear_watch_history_description": "Instance-wide. When unchecked, only administrators can clear their watch history or remove videos from it (web pages, API). Watch history recording, imports and account deletion are unchanged."
+    "preferences_allow_clear_watch_history_description": "Instance-wide. When unchecked, only administrators can clear their watch history or remove videos from it (web pages, API). Watch history recording, imports and account deletion are unchanged.",
+    "watch_history_removal_disabled": "On this instance, only the administrators can remove videos from their watch history."
 }

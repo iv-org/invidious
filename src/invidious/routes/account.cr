@@ -153,6 +153,10 @@ module Invidious::Routes::Account
     end
 
     user = user.as(User)
+    if !Invidious::WatchHistory.removal_allowed?(user)
+      return Errors.error_template(403, Invidious::WatchHistory::REFUSED)
+    end
+
     sid = sid.as(String)
     csrf_token = Invidious::Helpers::Tokens.generate_response(sid, {":clear_watch_history"}, HMAC_KEY)
 
@@ -172,6 +176,11 @@ module Invidious::Routes::Account
     end
 
     user = user.as(User)
+    # Refused before anything else (`allow_clear_watch_history`)
+    if !Invidious::WatchHistory.removal_allowed?(user)
+      return Errors.error_template(403, Invidious::WatchHistory::REFUSED)
+    end
+
     sid = sid.as(String)
     token = env.params.body["csrf_token"]?
 

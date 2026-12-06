@@ -99,6 +99,11 @@ module Invidious::Routes::API::V1::Authenticated
   def self.mark_unwatched(env)
     user = env.get("user").as(User)
 
+    # `allow_clear_watch_history`
+    if !Invidious::WatchHistory.removal_allowed?(user)
+      return Errors.error_json(403, Invidious::WatchHistory::REFUSED_MESSAGE)
+    end
+
     if !user.preferences.watch_history
       return Errors.error_json(409, "Watch history is disabled in preferences.")
     end
@@ -114,6 +119,11 @@ module Invidious::Routes::API::V1::Authenticated
 
   def self.clear_history(env)
     user = env.get("user").as(User)
+
+    # `allow_clear_watch_history`
+    if !Invidious::WatchHistory.removal_allowed?(user)
+      return Errors.error_json(403, Invidious::WatchHistory::REFUSED_MESSAGE)
+    end
 
     Invidious::Database::Users.clear_watch_history(user)
     env.response.status_code = 204

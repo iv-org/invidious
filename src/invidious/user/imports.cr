@@ -113,14 +113,14 @@ struct Invidious::User
       end
 
       if data["watch_history"]?
-        user.watched += data["watch_history"].as_a.map do |video_id|
+        imported = data["watch_history"].as_a.map do |video_id|
           video_id = video_id.as_s
           # Sanity check for the imported video IDs
           raise InvalidVideoID.new(video_id) unless validate_video_id(video_id)
           video_id
         end
-        user.watched.reverse!.uniq!.reverse!
-        Invidious::Database::Users.update_watch_history(user)
+        # Merged with the history in the database, nothing is removed
+        user.watched = Invidious::Database::Users.add_to_watch_history(user, imported, move_to_end: true)
       end
 
       if data["preferences"]?
@@ -250,9 +250,8 @@ struct Invidious::User
           match["video_id"]
         end
         watched.reverse! # YouTube have newest first
-        user.watched += watched
-        user.watched.uniq!
-        Invidious::Database::Users.update_watch_history(user)
+        # Merged with the history in the database, nothing is removed
+        user.watched = Invidious::Database::Users.add_to_watch_history(user, watched)
         return true
       else
         return false
@@ -327,11 +326,10 @@ struct Invidious::User
               end
 
               DB.open("sqlite3://" + tempfile.path) do |db|
-                user.watched += db.query_all("SELECT url FROM streams", as: String)
+                watched = db.query_all("SELECT url FROM streams", as: String)
                   .map(&.lchop("https://www.youtube.com/watch?v="))
-
-                user.watched.uniq!
-                Invidious::Database::Users.update_watch_history(user)
+                # Merged with the history in the database, nothing is removed
+                user.watched = Invidious::Database::Users.add_to_watch_history(user, watched)
 
                 user.subscriptions += db.query_all("SELECT url FROM subscriptions", as: String)
                   .map(&.lchop("https://www.youtube.com/channel/"))

@@ -383,9 +383,11 @@
             <% if env.get? "user" %>
                 <legend><%= I18n.translate(locale, "preferences_category_data") %></legend>
 
+                <% if Invidious::WatchHistory.removal_allowed?(env.get?("user").try &.as(Invidious::User)) %>
                 <div class="pure-control-group">
                     <a href="/clear_watch_history?referer=<%= URI.encode_www_form(referer) %>"><%= I18n.translate(locale, "Clear watch history") %></a>
                 </div>
+                <% end %>
 
                 <div class="pure-control-group">
                     <a href="/change_password?referer=<%= URI.encode_www_form(referer) %>"><%= I18n.translate(locale, "Change password") %></a>
