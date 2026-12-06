@@ -98,11 +98,15 @@ private class MemoryBackend < Invidious::Descriptions::Store::Backend
     @saved
   end
 
+  # Saved, then the connection is lost before the success is reported
+  property? lost_ack = false
+
   def write(value : Bool) : Nil
     raise IO::Error.new("database unavailable (spec)") if failing?
     raise Invidious::Descriptions::Store::MissingTable.new if missing?
     @writes += 1
     @saved = value
+    raise IO::Error.new("connection lost (spec)") if lost_ack?
   end
 end
 
@@ -398,6 +402,31 @@ Spectator.describe Invidious::AdminSettings do
       expect(Dir.children(dir)).to eq(["custom-config.yml"]) # no temporary file left
     end
 
+    it "refuses the save, and doesn't undo it, when the mode of the file changes during the save" do
+      File.chmod(path, 0o640)
+      # An operator tightens the mode after the save read it
+      AdminSettings.before_replace = ->(temp : String) { File.chmod(path, 0o600); nil }
+      begin
+        expect { AdminSettings.save(values_of(config, login: false), config) }.to raise_error(AdminSettings::Error, /changed during the save/)
+      ensure
+        AdminSettings.before_replace = nil
+      end
+      expect(File.info(path).permissions.value).to eq(0o600)
+      expect(File.read(path)).to eq(CONFIG_TEXT)
+      expect(config.login_enabled).to eq(true)
+      expect(Dir.children(dir)).to eq(["custom-config.yml"]) # no temporary file left
+    end
+
+    it "does nothing, the file not even looked for, when no instance setting changed" do
+      File.delete(path) # moved since startup
+      AdminSettings.save(values_of(config, login: false), config, changed: Set(Array(String)).new)
+      expect(config.login_enabled).to eq(true)
+      expect(File.exists?(path)).to eq(false)
+      # A change still needs the file
+      expect { AdminSettings.save(values_of(config, login: false), config, changed: Set{["login_enabled"]}) }.to raise_error(AdminSettings::Error)
+      expect(config.login_enabled).to eq(true)
+    end
+
     it "keeps the owner, group and mode (special bits included) of the file" do
       groups = `id -G`.split.map(&.to_i)
       other = groups.find { |gid| gid != groups.first }
@@ -633,9 +662,24 @@ Spectator.describe Invidious::Descriptions::Store do
 
     it "raises an error without the database error message when it can't save" do
       backend.failing = true
-      expect { Store.save(false) }.to raise_error(Store::Error, "can't be saved (IO::Error)")
+      expect { Store.save(false) }.to raise_error(Store::OutcomeUnknown, "can't be saved (IO::Error), it may or may not have been saved")
       backend.failing = false
       expect(backend.saved).to be_nil
+    end
+
+    it "reports an unknown outcome, not a refusal, when the save may have been applied" do
+      backend.lost_ack = true
+      expect { Store.save(false) }.to raise_error(Store::OutcomeUnknown)
+      expect(backend.saved).to eq(false) # it was
+      # A refusal (nothing saved) is not reported as unknown
+      backend.lost_ack = false
+      backend.missing = true
+      begin
+        Store.save(true)
+      rescue ex : Store::Error
+        expect(ex.is_a?(Store::OutcomeUnknown)).to eq(false)
+      end
+      expect(backend.saved).to eq(false)
     end
 
     it "raises when the table is missing, saves nothing" do
@@ -849,16 +893,25 @@ Spectator.describe "descriptions_enabled in the database" do
     ensure
       stop(overridden)
     end
-    # The same with INVIDIOUS_DESCRIPTIONS_ENABLED=true over a configuration
-    # that says false
+    # The same with INVIDIOUS_DESCRIPTIONS_ENABLED=true over a saved false
+    # and a configuration that says false: only the environment value can
+    # give true here. It can't be saved.
+    saver = worker(url, inline)
+    begin
+      expect(say(saver, "save false")).to eq("saved")
+      expect(say(saver, "request")).to eq("false")
+    ensure
+      stop(saver)
+    end
     overridden = worker(url, inline("descriptions_enabled: false\n"), {Store::ENV_KEY => "true"})
     begin
       expect(say(overridden, "request")).to eq("true")
+      expect(say(overridden, "save true")).to eq("refused")
     ensure
       stop(overridden)
     end
     DB.open(url) do |db|
-      expect(db.query_one("SELECT enabled FROM public.descriptions_setting", as: Bool)).to eq(true)
+      expect(db.query_one("SELECT enabled FROM public.descriptions_setting", as: Bool)).to eq(false)
       expect(Dir.glob(File.join(Dir.current, "config", "*.yml.*.tmp"))).to be_empty
     end
   end

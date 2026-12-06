@@ -229,7 +229,16 @@ module Invidious::RestrictedMode
       add_playlist(targets, query["list"]?)
     when "GET /embed/:id"
       id = params["id"]? || ""
-      targets << Target.new(Kind::Video, id) if id != "videoseries"
+      case id
+      when "videoseries"
+      when "live_stream"
+        # The current live stream of a channel (`Routes::Embed.show`): the
+        # channel is checked here, the video it redirects to
+        # (/embed/VIDEO_ID) is checked on that request
+        targets << Target.new(Kind::Channel, query["channel"]? || "")
+      else
+        targets << Target.new(Kind::Video, id)
+      end
       add_playlist(targets, query["list"]?)
       query["playlist"]?.try &.split(',').each do |video_id|
         targets << Target.new(Kind::Video, video_id)
@@ -833,7 +842,8 @@ module Invidious::RestrictedMode
   # Companion requests bodies are forwarded as-is to Invidious companion:
   # read the body without consuming it. Only the bodies of the companion
   # endpoints that are checked are read, up to `MAX_COMPANION_BODY_SIZE`
-  # bytes; nil (refused) when it is larger.
+  # bytes; nil (refused) when it is larger. The body is left whole either
+  # way: an administrator's request (not checked) is forwarded as it came.
   def companion_raw_body(request : HTTP::Request) : String?
     return "" if request.method != "POST" || request.path != "/companion/download"
     return "" if !urlencoded?(request.headers["Content-Type"]?)
@@ -842,9 +852,30 @@ module Invidious::RestrictedMode
     body = request.body
     return "" if body.nil?
     raw = IO::Sized.new(body, MAX_COMPANION_BODY_SIZE + 1).gets_to_end
-    return nil if raw.bytesize > MAX_COMPANION_BODY_SIZE
+    if raw.bytesize > MAX_COMPANION_BODY_SIZE
+      # What was read, then the rest (not read)
+      request.body = ReadBack.new(raw, body)
+      return nil
+    end
     request.body = IO::Memory.new(raw)
     return raw
+  end
+
+  # A body of which *prefix* was read: *prefix*, then the rest of *io*
+  class ReadBack < IO
+    def initialize(prefix : String, @io : IO)
+      @prefix = IO::Memory.new(prefix)
+    end
+
+    def read(slice : Bytes) : Int32
+      count = @prefix.read(slice)
+      return count if count > 0
+      @io.read(slice).to_i32
+    end
+
+    def write(slice : Bytes) : Nil
+      raise IO::Error.new("read-only")
+    end
   end
 
   private def json_video_id(env : HTTP::Server::Context) : String?

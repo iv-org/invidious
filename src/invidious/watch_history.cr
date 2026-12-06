@@ -118,6 +118,12 @@ module Invidious::WatchHistory::Store
   class Error < Exception
   end
 
+  # The save failed in a way that doesn't tell whether it was applied (a
+  # connection lost after the database committed it...): the saved value
+  # may be the new one or the previous one
+  class OutcomeUnknown < Error
+  end
+
   # The `watch_history_setting` table doesn't exist
   class MissingTable < Error
     def initialize
@@ -253,8 +259,10 @@ module Invidious::WatchHistory::Store
 
   # Saves the administrators' *value*, shared by every process and kept
   # across restarts. Raises `Error` (nothing saved) when it is set by the
-  # environment variable or can't be saved. The error doesn't carry the
-  # database error message.
+  # environment variable or the storage refused it (`MissingTable`...), and
+  # `OutcomeUnknown` (an `Error` too) on any other failure: it may have
+  # been saved or not, the current value must be read again. The error
+  # doesn't carry the database error message.
   def save(value : Bool) : Nil
     raise Error.new("set by #{ENV_KEY}") if @@env_override
     begin
@@ -262,7 +270,7 @@ module Invidious::WatchHistory::Store
     rescue ex : Error
       raise ex
     rescue ex
-      raise Error.new("can't be saved (#{ex.class})")
+      raise OutcomeUnknown.new("can't be saved (#{ex.class}), it may or may not have been saved")
     end
     fiber = Fiber.current
     if request = fiber.invidious_request

@@ -270,7 +270,12 @@ module Invidious::AdminSettings
   # The values the administrator form is rendered with (`BASELINE_FIELD`),
   # from *config*
   def baseline(config : Config = CONFIG) : String
-    Values.of(config).entries.to_h { |(path, value)| {path.join('.'), value} }.to_json
+    baseline(Values.of(config))
+  end
+
+  # The same, from the snapshot *values* the form controls are rendered with
+  def baseline(values : Values) : String
+    values.entries.to_h { |(path, value)| {path.join('.'), value} }.to_json
   end
 
   # The settings changed by the form *body*: those that differ from the
@@ -307,7 +312,10 @@ module Invidious::AdminSettings
   # differ from the configuration file (persisted ones only), then applies
   # the *changed* ones to *config*. Raises `Error` (nothing written nor
   # applied) on failure. Error messages don't contain the file contents.
+  # Nothing is done (the file isn't even looked for) when *changed* is
+  # empty: no instance setting was changed.
   def save(values : Values, config : Config = CONFIG, *, changed : Set(Array(String))? = nil) : Nil
+    return if changed && changed.empty?
     @@mutex.synchronize do
       if @@path
         target = target_path || raise Error.new("no configuration file")
@@ -376,6 +384,12 @@ module Invidious::AdminSettings
         raise Error.new("the owner, group, mode or ACL of the configuration file can't be kept")
       end
       @@before_replace.try &.call(temp)
+      # The owner, group, mode or ACL of the configuration file changed
+      # during the save (an operator's chmod...): don't undo it. (Only
+      # narrows the window to the time between this check and the rename.)
+      if Metadata.read(target) != original
+        raise Error.new("the owner, group, mode or ACL of the configuration file changed during the save")
+      end
       File.rename(temp, target)
       File.open(dir, "r", &.fsync) rescue nil
     rescue ex : File::Error | IO::Error

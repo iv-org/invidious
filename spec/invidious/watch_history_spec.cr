@@ -168,11 +168,15 @@ private class MemoryPolicy < Invidious::WatchHistory::Store::Backend
     @saved
   end
 
+  # Saved, then the connection is lost before the success is reported
+  property? lost_ack = false
+
   def write(value : Bool) : Nil
     raise IO::Error.new("database unavailable (#{DETAIL})") if failing?
     raise Invidious::WatchHistory::Store::MissingTable.new if missing?
     @writes += 1
     @saved = value
+    raise IO::Error.new("connection lost (#{DETAIL})") if lost_ack?
   end
 end
 
@@ -409,8 +413,21 @@ if WATCH_HISTORY_WORKER_DB
              when "privacy" # whether the privacy page says the users can clear it
                WH.call("GET", "/privacy").body.includes?(%(<a href="/clear_watch_history">)).to_s
              when "check_table" # what `check_tables: true` does at startup (`Database.check_integrity`)
-               Invidious::Database.check_table("watch_history_setting")
-               PG_DB.query_one("SELECT to_regclass('public.watch_history_setting') IS NOT NULL", as: Bool) ? "created" : "missing"
+               begin
+                 Invidious::Database.check_table("watch_history_setting")
+                 PG_DB.query_one("SELECT to_regclass('public.watch_history_setting') IS NOT NULL", as: Bool) ? "created" : "missing"
+               rescue ex
+                 "error #{ex.class}"
+               end
+             when "check_integrity" # the startup check itself, with this worker's configuration
+               begin
+                 Invidious::Database.check_integrity(CONFIG)
+                 {"watch_history_setting", "annotations"}.map do |table|
+                   PG_DB.query_one("SELECT to_regclass('public.#{table}') IS NOT NULL", as: Bool) ? table : "no-#{table}"
+                 end.join(' ')
+               rescue ex
+                 "error #{ex.class}"
+               end
              else
                "unknown"
              end
@@ -694,7 +711,7 @@ Spectator.describe "allow_clear_watch_history" do
       expect { WHStore.save(true) }.to raise_error(WHStore::Error)
       WHStore.configure(env_override: false)
       policy.failing = true
-      expect { WHStore.save(false) }.to raise_error(WHStore::Error, "can't be saved (IO::Error)") # no database detail
+      expect { WHStore.save(false) }.to raise_error(WHStore::OutcomeUnknown, "can't be saved (IO::Error), it may or may not have been saved") # no database detail
       policy.failing = false
       policy.missing = true
       expect { WHStore.save(true) }.to raise_error(WHStore::MissingTable)
@@ -768,6 +785,24 @@ Spectator.describe "allow_clear_watch_history" do
       expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], false))).to eq(409)
       expect(policy.writes).to eq(0)
       expect(policy.saved).to eq(true)
+    end
+
+    it "tells the administrator to reload when a save may or may not have been applied (500)" do
+      policy.saved = true
+      policy.lost_ack = true
+      result = WH.call("POST", "/preferences/watch_history", admin, form: WH.policy_form(WH_SID[WH_ADMIN], false))
+      expect(result.status).to eq(500)
+      expect(result.body).to contain("may or may not have been saved")
+      expect(result.body).to contain("Reload the preferences")
+      expect(result.body).not_to contain("Nothing was changed")
+      expect(result.body).not_to contain(MemoryPolicy::DETAIL)
+      expect(policy.saved).to eq(false) # it was saved
+      policy.lost_ack = false
+      expect(WHStore.state.value).to eq(false) # what a reload shows
+
+      # A refusal (nothing saved) still says so
+      policy.missing = true
+      expect { WHStore.save(true) }.to raise_error(WHStore::MissingTable)
     end
 
     it "is never reported as saved when the saved value can't be read or the table is missing (503), false included" do
@@ -905,6 +940,21 @@ Spectator.describe "allow_clear_watch_history" do
     end
   end
 
+  describe "an interrupted import (409 page of /data_control)" do
+    it "shows the playlist title from the upload as text, never as markup" do
+      title = %(<img src=x onerror="alert(1)"> & 'list')
+      context = HTTP::Server::Context.new(HTTP::Request.new("POST", "/data_control"), HTTP::Server::Response.new(IO::Memory.new))
+      context.set "preferences", Preferences.from_json("{}")
+      page = Invidious::Routes::PreferencesRoute.import_interrupted(context, ImportInterruptedException.new(title))
+      expect(context.response.status_code).to eq(409)
+      expect(page).not_to contain("<img")
+      expect(page).to contain(%(The playlist "#{HTML.escape(title)}" was deleted while it was being imported))
+      expect(page).to contain("the other data it had already imported is kept")
+      # The API gets the plain text (JSON)
+      expect(ImportInterruptedException.new(title).message).to contain(%(The playlist "#{title}" was deleted))
+    end
+  end
+
   describe "anonymous requests" do
     it "are not authenticated: redirected or refused, never anything cleared" do
       CONFIG.allow_clear_watch_history = false
@@ -915,6 +965,50 @@ Spectator.describe "allow_clear_watch_history" do
   end
 
   describe "with a disposable database" do
+    it "renders the administrator controls and their baseline from one snapshot, a save applied during rendering" do
+      skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+      pages = CONFIG.pages_enabled
+      rendered = ::Channel(String).new(1)
+      begin
+        PG_DB.using_connection do |lock|
+          # The page's playlist query waits while another administrator's
+          # save is applied
+          lock.exec("BEGIN")
+          lock.exec("LOCK TABLE playlists IN ACCESS EXCLUSIVE MODE")
+          spawn do
+            rendered.send(WH.call("GET", "/preferences", WH.user(WH_ADMIN)).body)
+          rescue ex
+            rendered.send("error #{ex.class}")
+          end
+          waiting = false
+          100.times do
+            sleep 50.milliseconds
+            waiting = PG_DB.query_one(<<-SQL, as: Int64) > 0
+              SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%playlists%'
+              SQL
+            break if waiting
+          end
+          expect(waiting).to eq(true)
+          CONFIG.pages_enabled = PagesEnabled.new(popular: !pages.popular, trending: !pages.trending,
+            search: !pages.search, popular_present: true)
+          lock.exec("COMMIT")
+        end
+        page = select
+        when body = rendered.receive then body
+        when timeout(30.seconds) then "timeout"
+        end
+        raw = page.match(/name="#{Invidious::AdminSettings::BASELINE_FIELD}" value="([^"]*)"/).not_nil![1]
+        baseline = JSON.parse(HTML.unescape(raw)).as_h
+        {"popular", "trending", "search"}.each do |name|
+          checked = page.match(/<input name="#{name}_enabled"[^>]*>/).not_nil![0].includes?("checked")
+          expect(checked.to_s).to eq(baseline["pages_enabled.#{name}"].as_s), name
+        end
+      ensure
+        CONFIG.pages_enabled = pages
+      end
+    end
+
     it "lets every account clear and remove while enabled (default), CSRF still required" do
       skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
       CONFIG.allow_clear_watch_history = true
@@ -1327,6 +1421,64 @@ Spectator.describe "allow_clear_watch_history" do
       end
     end
 
+    # Every table `Database.check_integrity` checks, but the setting's own
+    # (and annotations, only checked with `cache_annotations`)
+    private STARTUP_TABLES = ["channels", "channel_videos", "playlists", "playlist_videos", "nonces",
+                              "session_ids", "users", "videos", "descriptions_setting"]
+    private STARTUP_CONFIG = "check_tables: true\ncache_annotations: false\n"
+
+    it "is created by the startup check (check_tables: true, cache_annotations: false)" do
+      skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+      WH.fresh(STARTUP_TABLES) do |db, url|
+        process = worker(url, inline(STARTUP_CONFIG))
+        begin
+          expect(say(process, "check_integrity")).to eq("watch_history_setting no-annotations")
+          expect(say(process, "check_integrity")).to eq("watch_history_setting no-annotations") # again
+        ensure
+          stop(process)
+        end
+        expect(saved(db)).to be_empty # created, nothing saved
+      end
+    end
+
+    it "keeps starting when another process creates the table during its startup check" do
+      skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+      WH.fresh(STARTUP_TABLES) do |db, url|
+        WH.seed(WH_ADMIN, db: db)
+        process = worker(url, inline(STARTUP_CONFIG))
+        begin
+          DB.open(url) do |other|
+            other.using_connection do |conn|
+              # The other process: its creation isn't committed yet
+              conn.exec("BEGIN")
+              conn.as(PG::Connection).exec_all(WH.startup_sql("watch_history_setting"))
+
+              process.input.puts "check_integrity"
+              process.input.flush
+              # This process doesn't see the table and creates it too: its
+              # creation waits for the other one's
+              waiting = false
+              100.times do
+                waiting = db.query_one(<<-SQL, as: Int64) > 0
+                  SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%watch_history_setting%'
+                  SQL
+                break if waiting
+                sleep 50.milliseconds
+              end
+              expect(waiting).to eq(true)
+              conn.exec("COMMIT")
+            end
+          end
+          expect(process.output.gets).to eq("watch_history_setting no-annotations")
+          expect(say(process, "checkbox")).to eq("checked") # still serving
+        ensure
+          stop(process)
+        end
+        expect(saved(db)).to be_empty
+      end
+    end
+
     it "doesn't need the table while INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY decides (explicit override), both ways" do
       skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
       compose(WH_TABLES_BEFORE) do |db, url|
@@ -1396,9 +1548,7 @@ Spectator.describe "allow_clear_watch_history" do
       expect(migration).to contain("CREATE TABLE IF NOT EXISTS public.watch_history_setting")
       expect(migration).not_to match(/\b(DROP|TRUNCATE|DELETE|ALTER|UPDATE)\b/i)
 
-      integrity = File.read(File.join(SRC, "database/base.cr"))
-      start = integrity.index!("def check_integrity(cfg)")
-      expect(integrity[start...integrity.index!("\n  end", start)]).to contain(%(Invidious::Database.check_table("watch_history_setting")))
+      # `Database.check_integrity` creating it: see "is created by the startup check"
       init = File.read(File.join(ROOT, "docker/init-invidious-db.sh"))
       expect(init).to contain(%(psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" < config/sql/watch_history_setting.sql))
     end

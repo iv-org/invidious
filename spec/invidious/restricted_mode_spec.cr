@@ -490,6 +490,8 @@ Spectator.describe Invidious::RestrictedMode do
       chunked = HTTP::Request.new("POST", "/companion/download", form, IO::Memory.new(large))
       chunked.headers.delete("Content-Length")
       expect(RM.companion_raw_body(chunked)).to be_nil
+      # Left whole (an administrator's request is forwarded as it came)
+      expect(chunked.body.try &.gets_to_end).to eq(large)
       limit = "id=#{APPROVED_VIDEO}&x=".ljust(RM::MAX_COMPANION_BODY_SIZE, 'a')
       expect(RM.companion_raw_body(HTTP::Request.new("POST", "/companion/download", form, limit))).to eq(limit)
     end
@@ -538,6 +540,21 @@ Spectator.describe Invidious::RestrictedMode do
       expect(allowed?(request("/latest_version", "id=#{APPROVED_VIDEO}&itag=18&local=true"))).to eq(true)
       expect(allowed?(request("/api/manifest/dash/id/#{APPROVED_VIDEO}", "local=true"))).to eq(true)
       expect(allowed?(request("/companion/latest_version", "id=#{APPROVED_VIDEO}&itag=18"))).to eq(true)
+    end
+
+    it "checks the live stream embed of a channel as that channel" do
+      expect(RM.classify(request("/embed/live_stream", "channel=#{APPROVED_UCID}"))).to eq([RM::Target.new(RM::Kind::Channel, APPROVED_UCID)])
+      expect(allowed?(request("/embed/live_stream", "channel=#{APPROVED_UCID}"))).to eq(true)
+      expect(allowed?(request("/embed/live_stream", "channel=#{APPROVED_UCID}&autoplay=1"))).to eq(true)
+      expect(allowed?(request("/embed/live_stream", "channel=#{UNAPPROVED_UCID}"))).to eq(false)
+      expect(allowed?(request("/embed/live_stream", "channel=@handle"))).to eq(false)
+      expect(allowed?(request("/embed/live_stream"))).to eq(false)
+      # Its playlist and video list are still checked
+      expect(allowed?(request("/embed/live_stream", "channel=#{APPROVED_UCID}&playlist=#{OTHER_VIDEO}"))).to eq(false)
+      expect(allowed?(request("/embed/live_stream", "channel=#{APPROVED_UCID}&list=PLyoutube"))).to eq(false)
+      # The video it redirects to is checked as a video
+      expect(allowed?(request("/embed/#{APPROVED_VIDEO}"))).to eq(true)
+      expect(allowed?(request("/embed/#{OTHER_VIDEO}"))).to eq(false)
     end
 
     it "refuses videos of other channels on every playback surface" do

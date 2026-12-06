@@ -14,7 +14,11 @@ module Invidious::Routes::PreferencesRoute
       # The administrator settings form: its CSRF token and the values it is
       # rendered with (only the settings changed from them are saved)
       admin_settings_csrf_token = Invidious::AdminSettings.csrf_token(sid)
-      admin_settings_baseline = Invidious::AdminSettings.baseline
+      # One snapshot of the configuration for both the baseline and the
+      # controls: a save applied while the page is rendered can't make
+      # them differ (an unchanged control would then revert it)
+      admin_settings_values = Invidious::AdminSettings::Values.of(CONFIG)
+      admin_settings_baseline = Invidious::AdminSettings.baseline(admin_settings_values)
       descriptions_read_only = Invidious::Descriptions::Store.read_only_reason
       descriptions_state = Invidious::Descriptions::Store.state
       # `allow_clear_watch_history`: its own form too
@@ -277,6 +281,9 @@ module Invidious::Routes::PreferencesRoute
     when .change?
       begin
         Invidious::Descriptions::Store.save(Invidious::Descriptions::Policy.wanted(body))
+      rescue ex : Invidious::Descriptions::Store::OutcomeUnknown
+        LOGGER.error("preferences: descriptions_enabled, #{ex.message}")
+        return Errors.error_template(500, "preferences_descriptions_save_unknown")
       rescue ex : Invidious::Descriptions::Store::Error
         LOGGER.error("preferences: descriptions_enabled not saved, #{ex.message}")
         return Errors.error_template(500, "preferences_descriptions_save_failed")
@@ -305,6 +312,9 @@ module Invidious::Routes::PreferencesRoute
     when .change?
       begin
         Invidious::WatchHistory::Store.save(Invidious::WatchHistory::Policy.wanted(body))
+      rescue ex : Invidious::WatchHistory::Store::OutcomeUnknown
+        LOGGER.error("preferences: allow_clear_watch_history, #{ex.message}")
+        return Errors.error_template(500, "preferences_watch_history_policy_save_unknown")
       rescue ex : Invidious::WatchHistory::Store::Error
         LOGGER.error("preferences: allow_clear_watch_history not saved, #{ex.message}")
         return Errors.error_template(500, "preferences_watch_history_policy_save_failed")
@@ -442,8 +452,12 @@ module Invidious::Routes::PreferencesRoute
   rescue ex : ImportInterruptedException
     # A partial import: report it instead of redirecting as if the import
     # was complete
-    haltf(env, status_code: 409,
-      response: Errors.error_template(409, ex)
-    )
+    haltf(env, status_code: 409, response: import_interrupted(env, ex))
+  end
+
+  # The page of an interrupted import (409). The playlist title comes from
+  # the upload (file name, file contents): shown as text, never as markup.
+  def self.import_interrupted(env, ex : ImportInterruptedException) : String
+    Errors.error_template(409, ImportInterruptedException::TRANSLATION_KEY, HTML.escape(ex.playlist_title))
   end
 end
