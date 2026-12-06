@@ -14,8 +14,13 @@
         var page = parseInt(sentinel.getAttribute('data-page') || '1', 10);
         var max_results = parseInt(sentinel.getAttribute('data-max-results') || '', 10);
         var has_more = sentinel.getAttribute('data-has-more') === 'true';
+        var notifications_acked = parseInt(sentinel.getAttribute('data-notifications-acked') || '0', 10);
         var is_loading = false;
         var retry_timer = null;
+
+        if (isNaN(notifications_acked) || notifications_acked < 0) {
+            notifications_acked = 0;
+        }
 
         if (!isNaN(max_results) && max_results <= 0) {
             has_more = false;
@@ -25,6 +30,9 @@
             var url = '/feed/subscriptions?format=html&page=' + next_page;
             if (max_results > 0) {
                 url += '&max_results=' + encodeURIComponent(max_results);
+            }
+            if (notifications_acked > 0) {
+                url += '&notifications_acked=' + encodeURIComponent(notifications_acked);
             }
             return url;
         }
@@ -43,13 +51,26 @@
             }
         }
 
-        function acknowledge_notifications(ids) {
+        function acknowledge_notifications(ids, notifications_acked_after, on_success) {
+            var next_acked = typeof notifications_acked_after === 'number'
+                ? notifications_acked_after
+                : notifications_acked + (ids ? ids.length : 0);
+
             if (!ids || ids.length === 0) {
+                notifications_acked = next_acked;
+                on_success();
                 return;
             }
 
             var url = '/feed/subscriptions?format=html&ack_notifications=' + encodeURIComponent(ids.join(','));
-            helpers.xhr('GET', url, {retries: 3, entity_name: 'notification acknowledgement'}, {});
+            helpers.xhr('GET', url, {retries: 3, entity_name: 'notification acknowledgement'}, {
+                on200: function () {
+                    notifications_acked = next_acked;
+                    on_success();
+                },
+                onNon200: handle_error,
+                onTotalFail: handle_error
+            });
         }
 
         function init_item_handlers(root) {
@@ -104,25 +125,27 @@
             helpers.xhr('GET', get_url(next_page), {}, {
                 on200: function (response) {
                     var content_html = response ? response.contentHtml : null;
+                    var notification_ids = response ? response.notificationIds : null;
+                    var notifications_acked_after = response ? response.notificationsAcked : null;
 
-                    if (content_html && content_html !== '') {
-                        items.insertAdjacentHTML('beforeend', content_html);
-                        init_item_handlers(items);
-                    }
+                    acknowledge_notifications(notification_ids, notifications_acked_after, function () {
+                        if (content_html && content_html !== '') {
+                            items.insertAdjacentHTML('beforeend', content_html);
+                            init_item_handlers(items);
+                        }
 
-                    acknowledge_notifications(response ? response.notificationIds : null);
+                        page = next_page;
+                        has_more = response && response.hasMore === true;
 
-                    page = next_page;
-                    has_more = response && response.hasMore === true;
+                        if (!has_more) {
+                            observer.disconnect();
+                            sentinel.hidden = true;
+                        }
 
-                    if (!has_more) {
-                        observer.disconnect();
-                        sentinel.hidden = true;
-                    }
-
-                    is_loading = false;
-                    if (loading) loading.hidden = true;
-                    rearm_observer();
+                        is_loading = false;
+                        if (loading) loading.hidden = true;
+                        rearm_observer();
+                    });
                 },
                 onNon200: handle_error,
                 onError: handle_error,

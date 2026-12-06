@@ -104,7 +104,12 @@ module Invidious::Routes::Feeds
     page = env.params.query["page"]?.try &.to_i?
     page ||= 1
 
-    videos, notifications, has_more_notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    notifications_acked = env.params.query["notifications_acked"]?.try &.to_i? || 0
+    notifications_acked = 0 if notifications_acked < 0
+
+    videos, notifications, has_more_notifications = Invidious::User::Users.get_subscription_feed(
+      user, max_results, page, notifications_acked
+    )
     has_more = if max_results <= 0
                  false
                elsif user.preferences.notifications_only && !notifications.empty?
@@ -123,24 +128,36 @@ module Invidious::Routes::Feeds
           json.field "hasMore", has_more
           json.field "page", page
           json.field "notificationIds", notifications.map(&.id)
+          json.field "notificationsAcked",
+            user.preferences.notifications_only ? notifications_acked + notifications.size : 0
         end
       end
     end
 
-    if !has_more_notifications && CONFIG.enable_user_notifications
-      # "updated" here is used for delivering new notifications, so if
-      # we know a user has looked at their feed e.g. in the past 10 minutes,
-      # they've already seen a video posted 20 minutes ago, and don't need
-      # to be notified.
-      notification_ids = notifications.map(&.id)
-      Invidious::Database::Users.clear_notifications(user, notification_ids)
-      user.notifications -= notification_ids
+    if CONFIG.enable_user_notifications
+      # Notification delivery is gated by `feed_needs_update` in the
+      # notification and feed-refresh jobs; this block only clears items that
+      # have already been rendered. In notifications-only mode every rendered
+      # page is acknowledged so later offsets continue over the pending items.
+      if user.preferences.notifications_only || !has_more_notifications
+        notification_ids = notifications.map(&.id)
+        Invidious::Database::Users.clear_notifications(user, notification_ids)
+        user.notifications -= notification_ids
+
+        if user.preferences.notifications_only
+          notifications_acked += notification_ids.size
+        end
+      end
     end
     env.set "user", user
 
     # Used for pagination links
     base_url = "/feed/subscriptions"
     base_url += "?max_results=#{max_results}" if env.params.query.has_key?("max_results")
+    if user.preferences.notifications_only && notifications_acked > 0
+      separator = env.params.query.has_key?("max_results") ? "&" : "?"
+      base_url += "#{separator}notifications_acked=#{notifications_acked}"
+    end
 
     templated "feeds/subscriptions"
   end

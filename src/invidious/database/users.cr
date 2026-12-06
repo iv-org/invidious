@@ -141,7 +141,16 @@ module Invidious::Database::Users
   end
 
   def clear_notifications(user : User, video_ids : Array(String))
-    return if video_ids.empty?
+    if video_ids.empty?
+      request = <<-SQL
+        UPDATE users
+        SET updated = now()
+        WHERE email = $1
+        SQL
+
+      PG_DB.exec(request, user.email)
+      return
+    end
 
     request = <<-SQL
       UPDATE users

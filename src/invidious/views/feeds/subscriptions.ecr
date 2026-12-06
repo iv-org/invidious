@@ -68,7 +68,8 @@
 <div id="subscriptions-sentinel"
      data-page="<%= page %>"
      data-max-results="<%= max_results %>"
-     data-has-more="<%= has_more %>"></div>
+     data-has-more="<%= has_more %>"
+     data-notifications-acked="<%= notifications_acked %>"></div>
 
 <%=
   IV::Frontend::Pagination.nav_numeric(locale,

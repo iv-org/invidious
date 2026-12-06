@@ -24,7 +24,7 @@ module Invidious::User::Users
     return user, sid
   end
 
-  def get_subscription_feed(user, max_results = 40, page = 1)
+  def get_subscription_feed(user, max_results = 40, page = 1, notifications_acked = 0)
     limit = max_results.clamp(0, MAX_ITEMS_PER_PAGE)
     offset = (page - 1) * limit
     has_more_notifications = false
@@ -50,8 +50,14 @@ module Invidious::User::Users
         notifications.sort_by!(&.author).reverse!
       end
 
-      has_more_notifications = notifications.size > offset + limit
-      notifications = notifications[offset, limit]? || [] of ChannelVideo
+      # Notifications-only pages are acknowledged as they are rendered, so
+      # subtract the already acknowledged count from the page offset to keep
+      # the pending list from shifting under later pages.
+      notification_offset = offset - notifications_acked
+      notification_offset = 0 if notification_offset < 0
+
+      has_more_notifications = notifications.size > notification_offset + limit
+      notifications = notifications[notification_offset, limit]? || [] of ChannelVideo
     else
       if user.preferences.latest_only
         if user.preferences.unseen_only
