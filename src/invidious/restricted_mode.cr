@@ -801,6 +801,9 @@ module Invidious::RestrictedMode
   def check(env : HTTP::Server::Context, & : -> Invidious::User?) : Bool
     return true if !active?
 
+    early = early_requester(env.request) { yield }
+    return true if early.try &.admin
+
     route = env.route
     req = RequestView.new(
       method: route.method,
@@ -818,7 +821,7 @@ module Invidious::RestrictedMode
     targets = classify(req)
     return true if targets && targets.empty?
 
-    user = yield
+    user = early ? early.user : yield
     return true if admin?(user)
 
     approval = self.approval(env, user).not_nil!
@@ -827,6 +830,20 @@ module Invidious::RestrictedMode
 
     deny(env)
     return false
+  end
+
+  # The requester of a request, looked up before its body is read
+  record EarlyRequester, user : Invidious::User?, admin : Bool
+
+  # For a request whose check reads its body (`.companion_body_checked?`),
+  # the requester is looked up (by the block) first: an administrator's
+  # request isn't checked, so its body is forwarded untouched, as it came.
+  # Nil for the other requests (their requester is only looked up when they
+  # are checked).
+  def early_requester(request : HTTP::Request, config : Config = CONFIG, & : -> Invidious::User?) : EarlyRequester?
+    return nil if !companion_body_checked?(request)
+    user = yield
+    return EarlyRequester.new(user, admin?(user, config))
   end
 
   # Request bodies are only read for the routes whose check needs them
@@ -839,43 +856,34 @@ module Invidious::RestrictedMode
   # Largest body of a checked companion request (a form with a video ID)
   MAX_COMPANION_BODY_SIZE = 16 * 1024
 
+  # Whether the check of *request* reads its body: the form of a companion
+  # download (the other bodies of companion requests aren't read)
+  def companion_body_checked?(request : HTTP::Request) : Bool
+    return request.method == "POST" && request.path == "/companion/download" &&
+      urlencoded?(request.headers["Content-Type"]?)
+  end
+
   # Companion requests bodies are forwarded as-is to Invidious companion:
   # read the body without consuming it. Only the bodies of the companion
-  # endpoints that are checked are read, up to `MAX_COMPANION_BODY_SIZE`
-  # bytes; nil (refused) when it is larger. The body is left whole either
-  # way: an administrator's request (not checked) is forwarded as it came.
+  # endpoints that are checked are read (`.companion_body_checked?`), up to
+  # `MAX_COMPANION_BODY_SIZE` bytes; nil (refused) when it is larger.
+  #
+  # A larger body is left as it is (the original IO, partially read, not
+  # wrapped): the request is refused, and the HTTP server sees that the
+  # body wasn't read to the end, so it doesn't reuse the connection. An
+  # administrator's body is never read (see `.check`).
   def companion_raw_body(request : HTTP::Request) : String?
-    return "" if request.method != "POST" || request.path != "/companion/download"
-    return "" if !urlencoded?(request.headers["Content-Type"]?)
+    return "" if !companion_body_checked?(request)
     return nil if (request.content_length || 0) > MAX_COMPANION_BODY_SIZE
 
     body = request.body
     return "" if body.nil?
     raw = IO::Sized.new(body, MAX_COMPANION_BODY_SIZE + 1).gets_to_end
-    if raw.bytesize > MAX_COMPANION_BODY_SIZE
-      # What was read, then the rest (not read)
-      request.body = ReadBack.new(raw, body)
-      return nil
-    end
+    return nil if raw.bytesize > MAX_COMPANION_BODY_SIZE
+
+    # Read to the end: replayed from memory
     request.body = IO::Memory.new(raw)
     return raw
-  end
-
-  # A body of which *prefix* was read: *prefix*, then the rest of *io*
-  class ReadBack < IO
-    def initialize(prefix : String, @io : IO)
-      @prefix = IO::Memory.new(prefix)
-    end
-
-    def read(slice : Bytes) : Int32
-      count = @prefix.read(slice)
-      return count if count > 0
-      @io.read(slice).to_i32
-    end
-
-    def write(slice : Bytes) : Nil
-      raise IO::Error.new("read-only")
-    end
   end
 
   private def json_video_id(env : HTTP::Server::Context) : String?

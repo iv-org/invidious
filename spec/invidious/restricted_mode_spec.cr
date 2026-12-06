@@ -487,13 +487,74 @@ Spectator.describe Invidious::RestrictedMode do
       # Too large: refused, whether announced or not
       large = "id=#{APPROVED_VIDEO}&x=#{"a" * RM::MAX_COMPANION_BODY_SIZE}"
       expect(RM.companion_raw_body(HTTP::Request.new("POST", "/companion/download", form, large))).to be_nil
-      chunked = HTTP::Request.new("POST", "/companion/download", form, IO::Memory.new(large))
+      original = IO::Memory.new(large)
+      chunked = HTTP::Request.new("POST", "/companion/download", form, original)
       chunked.headers.delete("Content-Length")
       expect(RM.companion_raw_body(chunked)).to be_nil
-      # Left whole (an administrator's request is forwarded as it came)
-      expect(chunked.body.try &.gets_to_end).to eq(large)
+      # The original body is left in place, not wrapped or replaced (the
+      # HTTP server checks that body for unread bytes after the request)
+      expect(chunked.body.same?(original)).to eq(true)
+      expect(original.pos).to eq(RM::MAX_COMPANION_BODY_SIZE + 1)
       limit = "id=#{APPROVED_VIDEO}&x=".ljust(RM::MAX_COMPANION_BODY_SIZE, 'a')
       expect(RM.companion_raw_body(HTTP::Request.new("POST", "/companion/download", form, limit))).to eq(limit)
+    end
+
+    it "only reads companion download forms" do
+      form = HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"}
+      expect(RM.companion_body_checked?(HTTP::Request.new("POST", "/companion/download", form, "id=x"))).to eq(true)
+      expect(RM.companion_body_checked?(HTTP::Request.new("POST", "/companion/other", form, "id=x"))).to eq(false)
+      expect(RM.companion_body_checked?(HTTP::Request.new("GET", "/companion/download", form))).to eq(false)
+      expect(RM.companion_body_checked?(HTTP::Request.new("POST", "/login", form, "id=x"))).to eq(false)
+      expect(RM.companion_body_checked?(HTTP::Request.new("POST", "/companion/download", HTTP::Headers{"Content-Type" => "application/json"}, "{}"))).to eq(false)
+    end
+
+    it "looks an administrator up before reading a companion body, which is left untouched" do
+      config = restricted_config(<<-YAML)
+        admins: ["parent"]
+        restricted_mode:
+          enabled: true
+          allowed_channels: ["#{APPROVED_UCID}"]
+        YAML
+      form = HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"}
+
+      {"id=#{APPROVED_VIDEO}", "id=#{OTHER_VIDEO}&x=#{"a" * (RM::MAX_COMPANION_BODY_SIZE * 2)}"}.each do |payload|
+        original = IO::Memory.new(payload)
+        request = HTTP::Request.new("POST", "/companion/download", form, original)
+        request.headers.delete("Content-Length")
+        lookups = 0
+
+        early = RM.early_requester(request, config) { lookups += 1; make_user("parent") }
+        expect(early.try &.admin).to eq(true)
+        expect(lookups).to eq(1)
+        # Same IO, nothing read from it: forwarded whole
+        expect(request.body.same?(original)).to eq(true)
+        expect(original.pos).to eq(0)
+        expect(original.gets_to_end).to eq(payload)
+      end
+
+      # Not an administrator: the body is then checked (bounded)
+      original = IO::Memory.new("id=#{APPROVED_VIDEO}")
+      request = HTTP::Request.new("POST", "/companion/download", form, original)
+      early = RM.early_requester(request, config) { make_user("child") }
+      expect(early.try &.admin).to eq(false)
+      expect(early.try &.user.try &.email).to eq("child")
+      expect(original.pos).to eq(0)
+      expect(RM.companion_raw_body(request)).to eq("id=#{APPROVED_VIDEO}")
+      large = IO::Memory.new("id=#{APPROVED_VIDEO}&x=#{"a" * RM::MAX_COMPANION_BODY_SIZE}")
+      request = HTTP::Request.new("POST", "/companion/download", form, large)
+      request.headers.delete("Content-Length")
+      expect(RM.early_requester(request, config) { make_user("child") }.try &.admin).to eq(false)
+      expect(RM.companion_raw_body(request)).to be_nil
+      expect(request.body.same?(large)).to eq(true)
+
+      # Other requests: nobody is looked up yet
+      {HTTP::Request.new("GET", "/watch?v=#{APPROVED_VIDEO}"),
+       HTTP::Request.new("POST", "/companion/other", form, "id=#{APPROVED_VIDEO}"),
+       HTTP::Request.new("POST", "/login", form, "email=parent")}.each do |other|
+        called = false
+        expect(RM.early_requester(other, config) { called = true; make_user("parent") }).to be_nil
+        expect(called).to eq(false), other.path
+      end
     end
 
     it "allows the canonical companion endpoints of approved videos" do
