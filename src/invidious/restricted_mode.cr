@@ -129,7 +129,7 @@ module Invidious::RestrictedMode
   ALLOWED_ROUTES = Set{
     "GET /", "GET /privacy", "GET /licenses",
     "GET /login", "POST /login", "POST /signout",
-    "GET /preferences", "POST /preferences", "POST /preferences/descriptions", "POST /preferences/watch_history",
+    "GET /preferences", "POST /preferences",
     "GET /toggle_theme", "GET /data_control",
     "GET /change_password", "POST /change_password",
     "GET /delete_account", "POST /delete_account",

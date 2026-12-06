@@ -358,9 +358,9 @@ https_only: false
 ## feeds. Non-administrators can't turn it back on (preferences, cookies,
 ## API and URL parameters have no effect on it).
 ##
-## Administrators can change it in their preferences (its own form and
-## "Save this setting" button, next to the Search setting). Their value is
-## stored in the database (table `descriptions_setting`, created by
+## Administrators can change it in their preferences ("Show descriptions
+## to everyone", next to the Search setting, saved with the other
+## preferences by "Save preferences"). Their value is stored in the database (table `descriptions_setting`, created by
 ## check_tables, by `invidious --migrate` or by config/sql/
 ## descriptions_setting.sql), so it works the same whether the
 ## configuration is this file, INVIDIOUS_CONFIG_FILE or inline
@@ -378,7 +378,22 @@ https_only: false
 ## administrators until it can.
 ##
 ## allow_clear_watch_history (below) is stored in the database the same
-## way, in its own table and with its own form.
+## way, in its own table.
+##
+## How "Save preferences" saves the two database settings: the form
+## carries the values its checkboxes were shown with (signed for the
+## session). Only a checkbox the administrator changed is saved (an
+## unchanged one writes nothing); a checkbox shown read-only or
+## unavailable, and a form of an earlier version without these checkboxes,
+## leave the setting as it is. If another administrator changed a setting
+## this form changes after it was shown, nothing is saved (409, reload).
+## The database settings are saved together in one transaction, then the
+## configuration file settings, then the account's preferences: the
+## database and the file can't be written atomically, so when the file
+## can't be written afterwards the page says the database settings were
+## saved and the rest wasn't (nothing is undone). When the database doesn't
+## confirm the save, the page says it may or may not have been saved:
+## reload the preferences before saving again.
 ##
 ## The other administrator settings of the preferences (pages_enabled,
 ## captcha_enabled, login_enabled, registration_enabled,
@@ -444,15 +459,15 @@ https_only: false
 ## account deletion (/delete_account deletes the account, its watch
 ## history with it).
 ##
-## Administrators can change it in their preferences (its own form and
-## "Save this setting" button, in the administrator section). Other
-## accounts can't. Their value is stored in the database (table
+## Administrators can change it in their preferences ("Users can clear
+## their watch history", in the administrator section, saved with the
+## other preferences by "Save preferences", see descriptions_enabled
+## above). Other accounts can't. Their value is stored in the database (table
 ## `watch_history_setting`, a single row), so it works the same whether
 ## the configuration is this file, INVIDIOUS_CONFIG_FILE or inline
 ## INVIDIOUS_CONFIG (as in docker-compose.yml): it is kept across restarts
 ## and every process and container that uses the same database applies it
-## on its next request. Nothing is written to the configuration, and the
-## "Save preferences" button never changes it.
+## on its next request. Nothing is written to the configuration.
 ##
 ## Which value applies (highest first), read for each request:
 ## 1. INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY, whatever its value (false

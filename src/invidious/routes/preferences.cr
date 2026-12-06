@@ -10,7 +10,6 @@ module Invidious::Routes::PreferencesRoute
     # The administrator section carries a CSRF token of the session and the
     # instance settings: not for caches
     if (sid = env.get?("sid").try &.as(String)) && Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User))
-      descriptions_csrf_token = Invidious::Descriptions::Policy.csrf_token(sid)
       # The administrator settings form: its CSRF token and the values it is
       # rendered with (only the settings changed from them are saved)
       admin_settings_csrf_token = Invidious::AdminSettings.csrf_token(sid)
@@ -19,12 +18,12 @@ module Invidious::Routes::PreferencesRoute
       # them differ (an unchanged control would then revert it)
       admin_settings_values = Invidious::AdminSettings::Values.of(CONFIG)
       admin_settings_baseline = Invidious::AdminSettings.baseline(admin_settings_values)
-      descriptions_read_only = Invidious::Descriptions::Store.read_only_reason
-      descriptions_state = Invidious::Descriptions::Store.state
-      # `allow_clear_watch_history`: its own form too
-      watch_history_csrf_token = Invidious::WatchHistory::Policy.csrf_token(sid)
-      watch_history_read_only = Invidious::WatchHistory::Store.read_only_reason
-      watch_history_state = Invidious::WatchHistory::Store.state
+      # The same for the settings stored in the database
+      # (`descriptions_enabled`, `allow_clear_watch_history`), read once:
+      # their checkboxes and their baseline, signed for the session
+      admin_policies = Invidious::AdminPolicies.snapshot
+      admin_policies_baseline = Invidious::AdminPolicies.baseline(admin_policies)
+      admin_policies_signature = Invidious::AdminPolicies.signature(admin_policies_baseline, sid)
       Invidious::Descriptions.mark_private(env)
     end
 
@@ -34,11 +33,6 @@ module Invidious::Routes::PreferencesRoute
   def self.update(env)
     locale = env.get("preferences").as(Preferences).locale
     referer = get_referer(env)
-
-    # `descriptions_enabled` and `allow_clear_watch_history` (instance-wide)
-    # aren't read here, whatever the form carries: each has its own form
-    # (`update_descriptions`, `update_watch_history`), so an older form
-    # (marker included) or an absent checkbox never changes them.
 
     video_loop = env.params.body["video_loop"]?.try &.as(String)
     video_loop ||= "off"
@@ -219,17 +213,23 @@ module Invidious::Routes::PreferencesRoute
       user = user.as(User)
 
       # The instance settings of the administrator section (`admins` is
-      # matched without regard to case, as everywhere else): written to the
-      # configuration file, then applied, before anything else is saved; on
-      # failure nothing is changed. Only the settings changed from the
-      # values the form was rendered with are saved (a stale form doesn't
-      # revert another administrator's change), with a CSRF token of the
-      # session. Other accounts can't change them: their form has no
-      # administrator section and these fields are ignored. See
-      # `Invidious::AdminSettings`.
+      # matched without regard to case, as everywhere else), with a CSRF
+      # token of the session. Other accounts can't change them: their form
+      # has no administrator section and these fields are ignored.
+      #
+      # Only the settings changed from the values the form was rendered
+      # with are saved (a stale form doesn't revert another administrator's
+      # change): those of the configuration file (`Invidious::AdminSettings`)
+      # and the two stored in the database (`Invidious::AdminPolicies`).
+      # Everything is checked first; then the database settings are written
+      # (one transaction), then the configuration file, then the account's
+      # preferences. The file and the database can't be written atomically:
+      # when a later step fails, the page says what was saved and what wasn't
+      # (nothing is undone, nothing is retried).
       if Invidious::RestrictedMode.admin?(user)
+        sid = env.get?("sid").try(&.as(String))
         begin
-          sid = env.get?("sid").try(&.as(String)) || raise "no session"
+          raise "no session" if sid.nil?
           Invidious::Helpers::Tokens.validate_request(
             env.params.body[Invidious::AdminSettings::CSRF_FIELD]?, sid, env.request, HMAC_KEY)
         rescue
@@ -239,13 +239,50 @@ module Invidious::Routes::PreferencesRoute
         admin_settings = Invidious::AdminSettings::Values.from_form(env.params.body, CONFIG)
         begin
           changed = Invidious::AdminSettings.changes(admin_settings, env.params.body)
-          Invidious::AdminSettings.save(admin_settings, changed: changed)
-        rescue ex : Invidious::AdminSettings::StaleForm
+          policies = Invidious::AdminPolicies.changes(env.params.body, sid)
+          Invidious::AdminPolicies.preflight(policies)
+          Invidious::AdminSettings.preflight(changed)
+        rescue ex : Invidious::AdminPolicies::InvalidBaseline
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(403, "preferences_admin_settings_invalid_token")
+        rescue ex : Invidious::AdminSettings::StaleForm | Invidious::AdminPolicies::StaleForm
           LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
           return Errors.error_template(409, "preferences_admin_settings_invalid_token")
-        rescue ex : Invidious::AdminSettings::Error
+        rescue ex : Invidious::AdminPolicies::Conflict
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(409, "preferences_admin_policies_conflict")
+        rescue ex : Invidious::AdminPolicies::ReadOnly
+          return Errors.error_template(409, ex.reason)
+        rescue ex : Invidious::AdminPolicies::Unavailable
+          return Errors.error_template(503, ex.notice)
+        rescue ex : Invidious::AdminSettings::Error | Invidious::AdminPolicies::Error
           LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
           return Errors.error_template(500, "preferences_admin_settings_save_failed")
+        end
+
+        begin
+          Invidious::AdminPolicies.commit(policies)
+        rescue ex : Invidious::AdminPolicies::Conflict
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(409, "preferences_admin_policies_conflict")
+        rescue ex : Invidious::AdminPolicies::ReadOnly
+          return Errors.error_template(409, ex.reason)
+        rescue ex : Invidious::AdminPolicies::Unavailable
+          return Errors.error_template(503, ex.notice)
+        rescue ex : Invidious::AdminPolicies::OutcomeUnknown
+          LOGGER.error("preferences: descriptions_enabled/allow_clear_watch_history, #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_policies_save_unknown")
+        rescue ex : Invidious::AdminPolicies::Error
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_settings_save_failed")
+        end
+
+        begin
+          Invidious::AdminSettings.save(admin_settings, changed: changed)
+        rescue ex : Invidious::AdminSettings::Error
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          # The database settings of the form were saved: say so
+          return Errors.error_template(500, policies.empty? ? "preferences_admin_settings_save_failed" : "preferences_admin_settings_save_partial")
         end
       end
 
@@ -257,67 +294,6 @@ module Invidious::Routes::PreferencesRoute
         env.response.cookies["PREFS"] = Invidious::User::Cookies.prefs(CONFIG.alternative_domains[alt], preferences)
       else
         env.response.cookies["PREFS"] = Invidious::User::Cookies.prefs(CONFIG.domain, preferences)
-      end
-    end
-
-    env.redirect referer
-  end
-
-  # The administrators' `descriptions_enabled` (`POST /preferences/descriptions`,
-  # its own form in the administrator section): saved alone, shared by
-  # every process (database, see `Invidious::Descriptions::Store`). Requires
-  # the form marker, an administrator and a CSRF token of their session.
-  def self.update_descriptions(env)
-    referer = get_referer(env)
-    body = env.params.body
-
-    policy = Invidious::Descriptions::Policy.apply(
-      body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
-    case policy
-    when .forbidden?     then return Errors.error_template(403, "preferences_descriptions_forbidden")
-    when .invalid_token? then return Errors.error_template(403, "preferences_descriptions_invalid_token")
-    when .read_only?     then return Errors.error_template(409, Invidious::Descriptions::Store.read_only_reason || "preferences_descriptions_read_only_env")
-    when .unavailable?   then return Errors.error_template(503, Invidious::Descriptions::Store.notice(Invidious::Descriptions::Store.state) || "preferences_descriptions_unavailable")
-    when .change?
-      begin
-        Invidious::Descriptions::Store.save(Invidious::Descriptions::Policy.wanted(body))
-      rescue ex : Invidious::Descriptions::Store::OutcomeUnknown
-        LOGGER.error("preferences: descriptions_enabled, #{ex.message}")
-        return Errors.error_template(500, "preferences_descriptions_save_unknown")
-      rescue ex : Invidious::Descriptions::Store::Error
-        LOGGER.error("preferences: descriptions_enabled not saved, #{ex.message}")
-        return Errors.error_template(500, "preferences_descriptions_save_failed")
-      end
-    end
-
-    env.redirect referer
-  end
-
-  # The administrators' `allow_clear_watch_history`
-  # (`POST /preferences/watch_history`, its own form in the administrator
-  # section): saved alone, shared by every process (database, see
-  # `Invidious::WatchHistory::Store`). Requires the form marker, an
-  # administrator and a CSRF token of their session.
-  def self.update_watch_history(env)
-    referer = get_referer(env)
-    body = env.params.body
-
-    policy = Invidious::WatchHistory::Policy.apply(
-      body, env.get?("user").try(&.as(User)), env.get?("sid").try(&.as(String)), env.request)
-    case policy
-    when .forbidden?     then return Errors.error_template(403, "preferences_watch_history_policy_forbidden")
-    when .invalid_token? then return Errors.error_template(403, "preferences_watch_history_policy_invalid_token")
-    when .read_only?     then return Errors.error_template(409, Invidious::WatchHistory::Store.read_only_reason || "preferences_watch_history_policy_read_only_env")
-    when .unavailable?   then return Errors.error_template(503, Invidious::WatchHistory::Store.notice(Invidious::WatchHistory::Store.state) || "preferences_watch_history_policy_unavailable")
-    when .change?
-      begin
-        Invidious::WatchHistory::Store.save(Invidious::WatchHistory::Policy.wanted(body))
-      rescue ex : Invidious::WatchHistory::Store::OutcomeUnknown
-        LOGGER.error("preferences: allow_clear_watch_history, #{ex.message}")
-        return Errors.error_template(500, "preferences_watch_history_policy_save_unknown")
-      rescue ex : Invidious::WatchHistory::Store::Error
-        LOGGER.error("preferences: allow_clear_watch_history not saved, #{ex.message}")
-        return Errors.error_template(500, "preferences_watch_history_policy_save_failed")
       end
     end
 

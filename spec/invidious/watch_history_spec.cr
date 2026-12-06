@@ -141,7 +141,7 @@ private WH_SID    = {WH_ADMIN => "sid-wh-admin-spec", WH_MEMBER => "sid-wh-membe
 private SEED      = ["seedvideo00", "seedvideo01", "seedvideo02"]
 
 private alias WHStore = Invidious::WatchHistory::Store
-private alias WHPolicy = Invidious::WatchHistory::Policy
+private alias Policies = Invidious::AdminPolicies
 
 # The tables the requested pages read (startup SQL of the application)
 private WH_TABLES = ["users", "playlists", "descriptions_setting", "watch_history_setting"]
@@ -177,6 +177,21 @@ private class MemoryPolicy < Invidious::WatchHistory::Store::Backend
     @writes += 1
     @saved = value
     raise IO::Error.new("connection lost (#{DETAIL})") if lost_ack?
+  end
+end
+
+# `descriptions_enabled` saved by the administrators, in memory
+private class MemoryDescriptions < Invidious::Descriptions::Store::Backend
+  property saved : Bool? = nil
+  getter writes = 0
+
+  def read : Bool?
+    @saved
+  end
+
+  def write(value : Bool) : Nil
+    @writes += 1
+    @saved = value
   end
 end
 
@@ -305,52 +320,82 @@ private module WatchHistorySpec
     params
   end
 
-  # What the form of the setting posts (`POST /preferences/watch_history`):
-  # its marker, a CSRF token (of the session *sid* unless *token* is given)
-  # and the checkbox, *on* or absent
-  def policy_form(sid : String, on : Bool, *, token : String? = WHPolicy.csrf_token(sid, HMAC_KEY), marker = true) : HTTP::Params
+  # The preferences form of *page* as a browser posts it on "Save
+  # preferences" (no JavaScript): its action, and each named control that
+  # isn't disabled: hidden, text, url, number and range inputs with their
+  # value, checked checkboxes ("on" unless they have a value), selects with
+  # their selected option (the first one otherwise). nil when the page has
+  # no such form.
+  def browser_form(page : String) : {String, HTTP::Params}?
+    document = XML.parse_html(page)
+    form = document.xpath_node(%q(//form[starts-with(@action, "/preferences")])) || return nil
     params = HTTP::Params.new
-    params[WHPolicy::MARKER] = "1" if marker
-    params[WHPolicy::CSRF_FIELD] = token if token
-    params[WHStore::KEY] = "on" if on
-    params
+    form.xpath_nodes(".//input[@name] | .//select[@name]").each do |control|
+      next if control["disabled"]?
+      name = control["name"]
+      if control.name == "select"
+        options = control.xpath_nodes(".//option")
+        option = options.find { |item| item["selected"]? } || options.first?
+        params.add(name, option.try { |item| item["value"]? || item.content } || "")
+      elsif control["type"]? == "checkbox"
+        params.add(name, control["value"]? || "on") if control["checked"]?
+      else
+        params.add(name, control["value"]? || "")
+      end
+    end
+    {form["action"], params}
   end
 
-  # The administrator posts a form of the setting made by hand, with a
-  # valid CSRF token of their session (not the one of their preferences
-  # page: there is none while it is read-only)
-  def force_policy(on : Bool) : Result
-    call("POST", "/preferences/watch_history?referer=%2Fpreferences", user(WH_ADMIN), form: policy_form(WH_SID[WH_ADMIN], on))
+  # The administrator's preferences form, as the browser posts it
+  def page_form(user : Invidious::User = user(WH_ADMIN)) : {String, HTTP::Params}
+    browser_form(call("GET", "/preferences?referer=%2Ffeed%2Fhistory", user).body).not_nil!
   end
 
-  # The form of the setting in the administrator's preferences page: its
-  # action and hidden fields (marker, CSRF token), nil when it has none
-  def page_policy_form : {String, HTTP::Params}?
-    page = call("GET", "/preferences?referer=%2Ffeed%2Fhistory", user(WH_ADMIN)).body
-    form = page.match(/<form id="watch_history_policy" action="([^"]+)" method="post">(.*?)<\/form>/m) || return nil
-    params = HTTP::Params.new
-    form[2].scan(/<input type="hidden" name="([^"]+)" value="([^"]*)">/) { |field| params[field[1]] = HTML.unescape(field[2]) }
-    {HTML.unescape(form[1]), params}
-  end
-
-  # The administrator saves the setting as a browser does: the form of
-  # their preferences page, with the checkbox *on* or absent. nil when the
-  # page has no form (read-only).
+  # The administrator saves their preferences as a browser does, with the
+  # setting's checkbox *on* or off, the rest unchanged. nil when the
+  # checkbox can't be changed (disabled: read-only or unavailable).
   def save_policy(on : Bool) : Result?
-    action, params = page_policy_form || return nil
+    page = call("GET", "/preferences?referer=%2Ffeed%2Fhistory", user(WH_ADMIN)).body
+    return nil if !page.matches?(/<input name="allow_clear_watch_history"/)
+    action, params = browser_form(page).not_nil!
+    params.delete_all(WHStore::KEY)
     params[WHStore::KEY] = "on" if on
     call("POST", action, user(WH_ADMIN), form: params)
   end
 
+  # The fields of the database settings for a form made by hand: each
+  # setting as if its checkbox had been rendered with *rendered* ("on:",
+  # "off:<version>", "locked"...), signed for *sid* unless *signature* is
+  # given
+  def policy_fields(sid : String, rendered : Hash(String, String), *, signature : String? = nil) : HTTP::Params
+    baseline = Policies::FIELDS.to_h { |field| {field, rendered[field]? || "locked"} }.to_json
+    params = HTTP::Params.new
+    params[Policies::BASELINE_FIELD] = baseline
+    params[Policies::SIGNATURE_FIELD] = signature || Policies.signature(baseline, sid, HMAC_KEY)
+    params
+  end
+
+  # The administrator posts their preferences form made by hand: it claims
+  # the setting's checkbox was rendered editable with the opposite value,
+  # with valid CSRF token and signature of their session
+  def force_policy(on : Bool) : Result
+    form = admin_form(CONFIG, WH_SID[WH_ADMIN])
+    policy_fields(WH_SID[WH_ADMIN], {WHStore::KEY => on ? "off:" : "on:"}).each { |name, value| form[name] = value }
+    form[WHStore::KEY] = "on" if on
+    call("POST", "/preferences?referer=%2Fpreferences", user(WH_ADMIN), form: form)
+  end
+
   # The setting's checkbox in the administrator's preferences: "checked" or
-  # "unchecked", then " read-only" when it can't be changed there and
-  # " notice" when the page says the saved value can't be read
+  # "unchecked", then " read-only" when the environment variable sets it or
+  # " notice" when the saved value can't be read (both: disabled, the
+  # reason in its title)
   def policy_checkbox : String
     page = call("GET", "/preferences", user(WH_ADMIN)).body
     tag = page.match(/<input[^>]*\bid="allow_clear_watch_history"[^>]*>/).try(&.[0]) || return "absent"
     state = tag.matches?(/\bchecked\b/) ? "checked" : "unchecked"
-    state += " read-only" if tag.matches?(/\bdisabled\b/)
-    state += " notice" if page.includes?(%(id="allow_clear_watch_history_unavailable"))
+    if tag.matches?(/\bdisabled\b/)
+      state += tag.includes?(WHStore::ENV_KEY) ? " read-only" : " notice"
+    end
     state
   end
 
@@ -381,6 +426,8 @@ private alias WH = WatchHistorySpec
 # storage as the application wires it (`PG_DB`). It answers each line read
 # with what the real route answers to the request of that line.
 if WATCH_HISTORY_WORKER_DB
+  # The administrator's preferences form held since "hold" (a page left open)
+  held = nil.as({String, HTTP::Params}?)
   STDOUT.puts "ready"
   STDOUT.flush
   while line = STDIN.gets
@@ -388,11 +435,26 @@ if WATCH_HISTORY_WORKER_DB
     who = words[1]?.try { |name| WH.user(name == "admin" ? WH_ADMIN : WH_MEMBER) }
     answer = case words[0]?
              when "policy" # the administrator saves the setting from their preferences page
-               WH.save_policy(words[1]? == "on").try(&.status.to_s) || "no-form"
+               WH.save_policy(words[1]? == "on").try(&.status.to_s) || "locked"
              when "force" # the same, with a form made by hand (valid CSRF token)
                WH.force_policy(words[1]? == "on").status.to_s
              when "checkbox" # as the administrator's preferences show it
                WH.policy_checkbox
+             when "dcheckbox" # descriptions_enabled, as the administrator's preferences show it
+               tag = WH.call("GET", "/preferences", WH.user(WH_ADMIN)).body.match(/<input[^>]*\bid="descriptions_enabled"[^>]*>/).try(&.[0])
+               tag.nil? ? "absent" : (tag.matches?(/\bchecked\b/) ? "checked" : "unchecked") + (tag.includes?("disabled") ? " disabled" : "")
+             when "hold" # the administrator opens their preferences page
+               held = WH.page_form
+               "held"
+             when "submit" # ...and saves it later: allow_clear_watch_history and descriptions_enabled on, off or kept
+               action, params = held.not_nil!
+               params = HTTP::Params.parse(params.to_s)
+               {WHStore::KEY => words[1]?, "descriptions_enabled" => words[2]?}.each do |name, value|
+                 next if value.nil? || value == "keep"
+                 params.delete_all(name)
+                 params[name] = "on" if value == "on"
+               end
+               WH.call("POST", action, WH.user(WH_ADMIN), form: params).status.to_s
              when "confirm"
                WH.call("GET", "/clear_watch_history", who).status.to_s
              when "clear"
@@ -720,150 +782,187 @@ Spectator.describe "allow_clear_watch_history" do
     end
   end
 
-  describe "the administrator setting (POST /preferences/watch_history, its own form)" do
-    private def post(user : Invidious::User?, form : HTTP::Params) : Int32
-      WH.call("POST", "/preferences/watch_history?referer=%2Fpreferences", user, form: form).status
+  describe "the administrator setting (POST /preferences, with the other preferences)" do
+    # `descriptions_enabled` (the other database setting of the form), in
+    # memory as well
+    let(descriptions) { MemoryDescriptions.new }
+    let(dir) { File.join(Dir.tempdir, "iv-wh-spec-#{Random::Secure.hex(6)}") }
+    let(path) { File.join(dir, "config.yml") }
+    let(statistics) { CONFIG.statistics_enabled }
+    let(file_text) { "# synthetic\nhmac_key: \"synthetic\"\n" }
+
+    before_each do
+      statistics
+      CONFIG.allow_clear_watch_history = true
+      Invidious::Descriptions::Store.configure(env_override: false)
+      Invidious::Descriptions::Store.backend = descriptions
+      Dir.mkdir_p(dir)
+      File.write(path, file_text, perm: 0o600)
+      Invidious::AdminSettings.configure(path, inline: false, env_overrides: Set(String).new)
     end
 
-    it "is saved by an administrator, both ways, and applies to the next request of every account" do
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], false))).to eq(302)
-      expect(policy.saved).to eq(false)
-      expect(WH.call("DELETE", "/api/v1/auth/history", member).status).to eq(403)
-
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], true))).to eq(302)
-      expect(policy.saved).to eq(true)
-      expect(WH.call("GET", "/clear_watch_history", member).status).to eq(200)
+    after_each do
+      Invidious::AdminSettings.configure(nil, inline: false, env_overrides: Set(String).new)
+      Invidious::Descriptions::Store.backend = nil
+      CONFIG.statistics_enabled = statistics
+      FileUtils.rm_rf(dir)
     end
 
-    it "saves an explicit choice even when it is the configuration value, and nothing when it is the saved one" do
-      CONFIG.allow_clear_watch_history = false
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], false))).to eq(302)
-      expect(policy.saved).to eq(false) # a later configuration change doesn't override the choice
-      expect(policy.writes).to eq(1)
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], false))).to eq(302)
-      expect(policy.writes).to eq(1)
+    private def post(user : Invidious::User?, form : HTTP::Params) : WH::Result
+      WH.call("POST", "/preferences?referer=%2Fpreferences", user, form: form)
     end
 
-    it "is refused without a valid CSRF token of the administrator's session for this form, nothing saved" do
+    # The administrator's form made by hand (valid CSRF token), with the
+    # database settings rendered as *rendered* and the checkboxes *checked*
+    private def hand_form(rendered : Hash(String, String), checked = [] of String, *, sid = WH_SID[WH_ADMIN], signature : String? = nil) : HTTP::Params
+      form = WH.admin_form(CONFIG, sid)
+      WH.policy_fields(sid, rendered, signature: signature).each { |name, value| form[name] = value }
+      checked.each { |name| form[name] = "on" }
+      form
+    end
+
+    private def file_identity : {String, Time, UInt64}
+      info = File.info(path)
+      {File.read(path), info.modification_time, info.size.to_u64}
+    end
+
+    it "refuses a baseline that isn't signed for the session (403) or isn't one of this version (409), nothing saved" do
       sid = WH_SID[WH_ADMIN]
+      before = file_identity
+      rendered = {WHStore::KEY => "on:"}
       [
-        WH.policy_form(sid, false, token: nil),
-        WH.policy_form(sid, false, token: WHPolicy.csrf_token(WH_SID[WH_MEMBER], HMAC_KEY)),          # another session's
-        WH.policy_form(sid, false, token: WHPolicy.csrf_token(sid, "another-key")),                   # forged
-        WH.policy_form(sid, false, token: Invidious::AdminSettings.csrf_token(sid, HMAC_KEY)),        # the preferences form's
-        WH.policy_form(sid, false, token: Invidious::Descriptions::Policy.csrf_token(sid, HMAC_KEY)), # the descriptions form's
-        WH.policy_form(sid, false, token: WH.token(sid, ":clear_watch_history")),
-        WH.policy_form(sid, false, token: "not json"),
+        hand_form(rendered, signature: ""),                                                                 # missing
+        hand_form(rendered, signature: Policies.signature(%({"x":1}), sid, HMAC_KEY)),                     # another baseline's
+        hand_form(rendered, signature: Policies.signature(WH.policy_fields(sid, rendered)[Policies::BASELINE_FIELD], WH_SID[WH_MEMBER], HMAC_KEY)), # another session's
+        hand_form(rendered, signature: Policies.signature(WH.policy_fields(sid, rendered)[Policies::BASELINE_FIELD], sid, "another-key")),          # forged
       ].each do |form|
-        expect(post(admin, form)).to eq(403)
+        expect(post(admin, form).status).to eq(403)
       end
+      # Signed, but not a baseline of this version
+      [%({"allow_clear_watch_history":"on:"}), %({"allow_clear_watch_history":"maybe","descriptions_enabled":"locked"}), "not json"].each do |baseline|
+        form = WH.admin_form(CONFIG, sid)
+        form[Policies::BASELINE_FIELD] = baseline
+        form[Policies::SIGNATURE_FIELD] = Policies.signature(baseline, sid, HMAC_KEY)
+        expect(post(admin, form).status).to eq(409)
+      end
+      # Without the CSRF token of the preferences form, even with a valid baseline
+      form = hand_form(rendered)
+      form.delete_all(Invidious::AdminSettings::CSRF_FIELD)
+      expect(post(admin, form).status).to eq(403)
       expect(policy.writes).to eq(0)
-      expect(policy.saved).to be_nil
+      expect(descriptions.writes).to eq(0)
+      expect(file_identity).to eq(before)
     end
 
-    it "can't be changed by other accounts nor anonymous visitors, even with a valid token of their own session" do
-      expect(post(member, WH.policy_form(WH_SID[WH_MEMBER], false))).to eq(403)
-      expect(post(member, WH.policy_form(WH_SID[WH_ADMIN], false))).to eq(403)
-      expect(post(nil, WH.policy_form("no-session", false))).to eq(403)
-      expect(policy.writes).to eq(0)
-      expect(policy.reads).to eq(0) # refused before anything is read
-    end
-
-    it "is ignored without its marker: an absent checkbox alone doesn't turn it off" do
-      policy.saved = true
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], false, marker: false))).to eq(302)
-      expect(post(member, HTTP::Params.new)).to eq(302)
-      expect(policy.saved).to eq(true)
-      expect(policy.writes).to eq(0)
-    end
-
-    it "is read-only while INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY is set (409), even for the same value" do
-      policy.saved = true
+    it "is read-only while INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY is set (409 when a form changes it), nothing saved" do
       WHStore.configure(env_override: true)
       CONFIG.allow_clear_watch_history = false # the environment value
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], true))).to eq(409)
-      expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], false))).to eq(409)
+      expect(post(admin, hand_form({WHStore::KEY => "off:"}, [WHStore::KEY])).status).to eq(409)
+      expect(post(admin, hand_form({WHStore::KEY => "on:"})).status).to eq(409)
       expect(policy.writes).to eq(0)
-      expect(policy.saved).to eq(true)
+      expect(policy.reads).to eq(0)
     end
 
-    it "tells the administrator to reload when a save may or may not have been applied (500)" do
-      policy.saved = true
-      policy.lost_ack = true
-      result = WH.call("POST", "/preferences/watch_history", admin, form: WH.policy_form(WH_SID[WH_ADMIN], false))
-      expect(result.status).to eq(500)
-      expect(result.body).to contain("may or may not have been saved")
-      expect(result.body).to contain("Reload the preferences")
-      expect(result.body).not_to contain("Nothing was changed")
-      expect(result.body).not_to contain(MemoryPolicy::DETAIL)
-      expect(policy.saved).to eq(false) # it was saved
-      policy.lost_ack = false
-      expect(WHStore.state.value).to eq(false) # what a reload shows
-
-      # A refusal (nothing saved) still says so
-      policy.missing = true
-      expect { WHStore.save(true) }.to raise_error(WHStore::MissingTable)
-    end
-
-    it "is never reported as saved when the saved value can't be read or the table is missing (503), false included" do
+    it "is never reported as saved when the saved value can't be read or the table is missing (503)" do
       {:failing, :missing}.each do |broken|
         policy.failing = broken == :failing
         policy.missing = broken == :missing
-        {true, false}.each do |on|
-          result = WH.call("POST", "/preferences/watch_history", admin, form: WH.policy_form(WH_SID[WH_ADMIN], on))
-          expect(result.status).to eq(503)
-          expect(result.body).not_to contain(MemoryPolicy::DETAIL)
-        end
+        result = post(admin, hand_form({WHStore::KEY => "on:"}))
+        expect(result.status).to eq(503)
+        expect(result.body).not_to contain(MemoryPolicy::DETAIL)
         # Authorization first
-        expect(post(member, WH.policy_form(WH_SID[WH_MEMBER], true))).to eq(403)
-        expect(post(admin, WH.policy_form(WH_SID[WH_ADMIN], true, token: "not json"))).to eq(403)
+        form = hand_form({WHStore::KEY => "on:"})
+        form[Invidious::AdminSettings::CSRF_FIELD] = "not json"
+        expect(post(admin, form).status).to eq(403)
       end
       expect(policy.writes).to eq(0)
     end
 
-    it "isn't one of the settings of the preferences form anymore (configuration file)" do
+    it "tells the administrator to reload when a save may or may not have been applied (500), nothing else saved" do
+      policy.saved = true
+      policy.lost_ack = true
+      before = file_identity
+      form = hand_form({WHStore::KEY => "on:"}, ["statistics_enabled"])
+      result = post(admin, form)
+      expect(result.status).to eq(500)
+      expect(result.body).to contain("may or may not have been saved")
+      expect(result.body).to contain("Reload the preferences")
+      expect(result.body).not_to contain(MemoryPolicy::DETAIL)
+      expect(policy.saved).to eq(false) # it was saved
+      expect(file_identity).to eq(before) # the file setting wasn't
+      expect(CONFIG.statistics_enabled).to eq(statistics)
+    end
+
+    it "says what was saved when the configuration file can't be written after the database (500, nothing undone)" do
+      policy.saved = true
+      wanted = !CONFIG.statistics_enabled
+      form = hand_form({WHStore::KEY => "on:"}, wanted ? ["statistics_enabled"] : [] of String)
+      form.delete_all("statistics_enabled") if !wanted
+      # The file can't be replaced after the preflight passed
+      Invidious::AdminSettings.before_replace = Proc(String, Nil).new { |_temp| raise File::Error.new("synthetic failure", file: path) }
+      begin
+        result = post(admin, form)
+      ensure
+        Invidious::AdminSettings.before_replace = nil
+      end
+      expect(result.status).to eq(500)
+      expect(result.body).to contain("were saved, but the other administrator settings couldn't be saved")
+      expect(policy.saved).to eq(false) # kept, not undone
+      expect(File.read(path)).to eq(file_text)
+      expect(CONFIG.statistics_enabled).to eq(!wanted)
+    end
+
+    it "refuses before writing anything when the configuration file can't be written (preflight)" do
+      policy.saved = true
+      File.chmod(dir, 0o500)
+      begin
+        skip "the directory stays writable (privileged process)" if File::Info.writable?(dir)
+        form = hand_form({WHStore::KEY => "on:"}, CONFIG.statistics_enabled ? [] of String : ["statistics_enabled"])
+        form.delete_all("statistics_enabled") if CONFIG.statistics_enabled
+        expect(post(admin, form).status).to eq(500)
+      ensure
+        File.chmod(dir, 0o700)
+      end
+      expect(policy.writes).to eq(0)
+      expect(policy.saved).to eq(true)
+    end
+
+    it "isn't one of the settings written to the configuration file" do
       expect(Invidious::AdminSettings::TOP_KEYS).not_to contain("allow_clear_watch_history")
       expect(Invidious::AdminSettings.baseline(CONFIG)).not_to contain("allow_clear_watch_history")
       expect(Invidious::AdminSettings.env_overrides_from({WHStore::ENV_KEY => "false"})).to be_empty
     end
 
     describe "with the preferences page" do
-      let(dir) { File.join(Dir.tempdir, "iv-wh-spec-#{Random::Secure.hex(6)}") }
-      let(path) { File.join(dir, "config.yml") }
-      let(statistics) { CONFIG.statistics_enabled }
-
-      before_each do
-        statistics
-        CONFIG.allow_clear_watch_history = true
-        Dir.mkdir_p(dir)
-        File.write(path, "# synthetic\nhmac_key: \"synthetic\"\n", perm: 0o600)
-        Invidious::AdminSettings.configure(path, inline: false, env_overrides: Set(String).new)
-      end
-
-      after_each do
-        Invidious::AdminSettings.configure(nil, inline: false, env_overrides: Set(String).new)
-        CONFIG.statistics_enabled = statistics
-        FileUtils.rm_rf(dir)
-      end
-
-      it "is shown to the administrators only, in its own form with a marker and a CSRF token" do
+      it "is a compact checkbox of the main form, shown to the administrators only, no button or form of its own" do
         anonymous = WH.call("GET", "/preferences").body
         expect(anonymous).not_to contain(%(id="allow_clear_watch_history"))
-        expect(anonymous).not_to contain("watch_history_policy")
+        expect(anonymous).not_to contain(Policies::BASELINE_FIELD)
         skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
         WH.seed(WH_ADMIN)
         WH.seed(WH_MEMBER)
         page = WH.call("GET", "/preferences", admin)
         expect(page.status).to eq(200)
-        expect(page.body).to contain(%(<input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" form="watch_history_policy" checked>))
-        expect(page.body).to contain(%(<button type="submit" form="watch_history_policy" id="watch_history_policy_save"))
-        action, fields = WH.page_policy_form.not_nil!
-        expect(action).to eq("/preferences/watch_history?referer=%2Ffeed%2Fhistory")
-        expect(fields.to_h.keys.sort).to eq([WHPolicy::CSRF_FIELD, WHPolicy::MARKER].sort)
-        # The other administrator settings keep their form, baseline and token
-        expect(page.body).to contain(%(name="#{Invidious::AdminSettings::BASELINE_FIELD}"))
-        expect(page.body).to contain(%(name="#{Invidious::AdminSettings::CSRF_FIELD}"))
-        expect(page.body).to contain(%(<form id="descriptions_policy"))
+        expect(page.body).to contain(%(<input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" checked>))
+        expect(page.body).to contain(%(<input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" checked>))
+        document = XML.parse_html(page.body)
+        main = document.xpath_node(%q(//form[starts-with(@action, "/preferences")])).not_nil!
+        # One button: "Save preferences"; no control belongs to another form
+        expect(main.xpath_nodes(%q(.//button | .//input[@type="submit"])).map(&.content.strip)).to eq(["Save preferences"])
+        expect(document.xpath_nodes("//*[@form]").size).to eq(0)
+        expect(page.body).not_to contain("watch_history_policy")
+        expect(page.body).not_to contain("descriptions_policy")
+        expect(page.body).not_to contain("/preferences/watch_history")
+        # No description next to the checkbox (as "Search enabled:")
+        group = main.xpath_node(%q(.//input[@id="allow_clear_watch_history"]/..)).not_nil!
+        expect(group.children.select(&.element?).map(&.name)).to eq(["label", "input"])
+        group = main.xpath_node(%q(.//input[@id="descriptions_enabled"]/..)).not_nil!
+        expect(group.children.select(&.element?).map(&.name)).to eq(["label", "input"])
+        action, fields = WH.page_form
+        expect(action).to eq("/preferences?referer=%2Ffeed%2Fhistory")
+        expect(fields[WHStore::KEY]?).to eq("on")
+        expect(JSON.parse(fields[Policies::BASELINE_FIELD]).as_h.keys.sort).to eq(Policies::FIELDS.to_a.sort)
+        expect(fields[Policies::SIGNATURE_FIELD]).to eq(Policies.signature(fields[Policies::BASELINE_FIELD], WH_SID[WH_ADMIN], HMAC_KEY))
 
         policy.saved = false # e.g. by another process
         expect(WH.policy_checkbox).to eq("unchecked")
@@ -871,70 +970,113 @@ Spectator.describe "allow_clear_watch_history" do
         member_page = WH.call("GET", "/preferences", member)
         expect(member_page.status).to eq(200)
         expect(member_page.body).not_to contain(%(id="allow_clear_watch_history"))
-        expect(member_page.body).not_to contain("watch_history_policy")
-        expect(member_page.body).not_to contain(WHPolicy::CSRF_FIELD)
+        expect(member_page.body).not_to contain(Policies::BASELINE_FIELD)
       end
 
-      it "is saved from the page as a browser posts it, and never by the preferences form, which keeps saving the others" do
+      it "is saved by \"Save preferences\" as a browser posts it, both ways, the configuration file untouched" do
         skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
         WH.seed(WH_ADMIN)
         WH.seed(WH_MEMBER)
+        before = file_identity
 
         expect(WH.save_policy(false).not_nil!.status).to eq(302)
         expect(policy.saved).to eq(false)
         expect(WH.policy_checkbox).to eq("unchecked")
         expect(WH.call("DELETE", "/api/v1/auth/history", member).status).to eq(403)
-        expect(File.read(path)).to eq("# synthetic\nhmac_key: \"synthetic\"\n") # nothing written to the configuration
+        expect(file_identity).to eq(before) # a database setting only: the file isn't rewritten
 
-        # "Save preferences": as the browser posts it (the checkbox belongs
-        # to the other form), then with the field forged
-        {nil, "on"}.each do |forged|
-          form = WH.admin_form(CONFIG, WH_SID[WH_ADMIN], changes: {"allow_clear_watch_history" => forged, "statistics_enabled" => "on"})
-          expect(WH.call("POST", "/preferences", admin, form: form).status).to eq(302)
-        end
-        expect(CONFIG.statistics_enabled).to eq(true)
-        expect(File.read(path)).to eq("# synthetic\nhmac_key: \"synthetic\"\nstatistics_enabled: true\n")
-        expect(policy.saved).to eq(false)
-        expect(policy.writes).to eq(1)
-        expect(CONFIG.allow_clear_watch_history).to eq(true) # the process configuration isn't changed either
-
-        # An account that isn't an administrator: its preferences are saved, nothing else
-        form = WH.admin_form(CONFIG, WH_SID[WH_MEMBER], changes: {"allow_clear_watch_history" => "on"})
-        expect(WH.call("POST", "/preferences", member, form: form).status).to eq(302)
-        expect(policy.saved).to eq(false)
+        expect(WH.save_policy(true).not_nil!.status).to eq(302)
+        expect(policy.saved).to eq(true)
+        expect(WH.call("GET", "/clear_watch_history", member).status).to eq(200)
+        expect(policy.writes).to eq(2)
+        expect(descriptions.writes).to eq(0) # its checkbox wasn't changed
+        expect(file_identity).to eq(before)
       end
 
-      it "is shown read-only, without its form, while INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY is set" do
+      it "writes nothing (no row) when the checkbox is unchanged, while the other settings are saved" do
+        skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+        WH.seed(WH_ADMIN)
+        action, form = WH.page_form
+        form.delete_all("statistics_enabled")
+        form["statistics_enabled"] = "on" if !CONFIG.statistics_enabled
+        expect(WH.call("POST", action, admin, form: form).status).to eq(302)
+        expect(policy.writes).to eq(0)
+        expect(policy.saved).to be_nil
+        expect(descriptions.writes).to eq(0)
+        expect(File.read(path)).to contain("statistics_enabled: #{!statistics}")
+
+        # The same form again: nothing to write anywhere
+        identity = file_identity
+        expect(WH.call("POST", action, admin, form: form).status).to eq(302)
+        expect(file_identity).to eq(identity)
+        expect(policy.writes).to eq(0)
+      end
+
+      it "doesn't revert a change saved after the page was rendered when its checkbox is unchanged" do
+        skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+        WH.seed(WH_ADMIN)
+        action, form = WH.page_form # rendered checked
+        policy.saved = false        # another administrator, meanwhile
+        form.delete_all("statistics_enabled")
+        form["statistics_enabled"] = "on" if !CONFIG.statistics_enabled
+        expect(WH.call("POST", action, admin, form: form).status).to eq(302)
+        expect(policy.saved).to eq(false)
+        expect(policy.writes).to eq(0)
+      end
+
+      it "ignores the checkboxes of an older form (no baseline) and of other accounts; their other settings are saved" do
+        skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+        WH.seed(WH_ADMIN)
+        WH.seed(WH_MEMBER)
+        policy.saved = true
+        descriptions.saved = true
+        # An older form: the checkboxes belonged to other forms (absent), or forged
+        {nil, "on"}.each do |forged|
+          form = WH.admin_form(CONFIG, WH_SID[WH_ADMIN], changes: {WHStore::KEY => forged, "descriptions_enabled" => forged, "statistics_enabled" => "on"})
+          expect(post(admin, form).status).to eq(302)
+        end
+        expect(CONFIG.statistics_enabled).to eq(true)
+        expect(File.read(path)).to eq(file_text + "statistics_enabled: true\n")
+        # Another account, with a baseline signed for its own session
+        form = WH.admin_form(CONFIG, WH_SID[WH_MEMBER], changes: {WHStore::KEY => nil})
+        WH.policy_fields(WH_SID[WH_MEMBER], {WHStore::KEY => "on:"}).each { |name, value| form[name] = value }
+        expect(post(member, form).status).to eq(302)
+        expect(post(nil, form).status).to eq(302)
+        expect(policy.saved).to eq(true)
+        expect(descriptions.saved).to eq(true)
+        expect(policy.writes + descriptions.writes).to eq(0)
+      end
+
+      it "leaves a read-only or unavailable setting as it is (disabled checkbox) and saves the rest" do
         skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
         WH.seed(WH_ADMIN)
         policy.saved = false
         WHStore.configure(env_override: true) # the environment value: true (CONFIG)
-        page = WH.call("GET", "/preferences", admin).body
         expect(WH.policy_checkbox).to eq("checked read-only")
-        expect(page).to contain(%(id="allow_clear_watch_history_read_only"))
-        expect(page).to contain("INVIDIOUS_ALLOW_CLEAR_WATCH_HISTORY")
-        expect(page).not_to contain(%(<form id="watch_history_policy"))
-        expect(page).not_to contain(WHPolicy::CSRF_FIELD)
-        expect(WH.save_policy(false)).to be_nil
+        expect(WH.save_policy(false)).to be_nil # nothing to change
+        action, form = WH.page_form
+        expect(form.has_key?(WHStore::KEY)).to eq(false) # disabled: not posted
+        expect(JSON.parse(form[Policies::BASELINE_FIELD])[WHStore::KEY]).to eq("locked")
+        form["statistics_enabled"] = "on"
+        expect(WH.call("POST", action, admin, form: form).status).to eq(302)
         expect(policy.reads).to eq(0)
-      end
+        expect(policy.writes).to eq(0)
 
-      it "tells the administrators why when the saved value can't be read or the table is missing" do
-        skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
-        WH.seed(WH_ADMIN)
+        WHStore.configure(env_override: false)
         policy.missing = true
-        page = WH.call("GET", "/preferences", admin).body
         expect(WH.policy_checkbox).to eq("unchecked notice")
-        expect(page).to contain("config/sql/watch_history_setting.sql")
-        expect(page).to contain("check_tables: true")
-        expect(page).to contain("invidious --migrate")
-        expect(WH.save_policy(true).not_nil!.status).to eq(503)
+        page = WH.call("GET", "/preferences", admin).body
+        expect(page).to contain("config/sql/watch_history_setting.sql") # in the checkbox's title
+        expect(page).not_to contain(%(class="preference-description" id="allow_clear_watch_history))
+        action, form = WH.page_form
+        form.delete_all("statistics_enabled")
+        expect(WH.call("POST", action, admin, form: form).status).to eq(302) # the rest is saved
+        expect(File.read(path)).to contain("statistics_enabled: false")
 
         policy.missing = false
         policy.failing = true
-        page = WH.call("GET", "/preferences", admin).body
         expect(WH.policy_checkbox).to eq("unchecked notice")
-        expect(page).not_to contain(MemoryPolicy::DETAIL)
+        expect(WH.call("GET", "/preferences", admin).body).not_to contain(MemoryPolicy::DETAIL)
         expect(policy.writes).to eq(0)
       end
     end
@@ -1322,9 +1464,15 @@ Spectator.describe "allow_clear_watch_history" do
           expect(say(process, "checkbox")).to eq("unchecked")
           expect(say(process, "clear member")).to eq("403")
           expect(saved(db)).to be_empty
-          # An explicit choice is saved even when it is the configuration value
+          # Saving the page with the checkbox unchanged inserts nothing
+          expect(say(process, "policy off")).to eq("302")
+          expect(saved(db)).to be_empty
+          # A change is saved, and then wins over the configuration
+          expect(say(process, "policy on")).to eq("302")
+          expect(saved(db)).to eq([true])
           expect(say(process, "policy off")).to eq("302")
           expect(saved(db)).to eq([false])
+          expect(say(process, "checkbox")).to eq("unchecked")
         ensure
           stop(process)
         end
@@ -1347,7 +1495,7 @@ Spectator.describe "allow_clear_watch_history" do
           expect(say(allowed, "checkbox")).to eq("checked read-only")
           expect(say(allowed, "offers member")).to eq("true")
           expect(say(allowed, "unwatch member seedvideo01")).to eq("200")
-          expect(say(allowed, "policy off")).to eq("no-form") # the page offers no form
+          expect(say(allowed, "policy off")).to eq("locked") # the page's checkbox is disabled
           expect(say(allowed, "force off")).to eq("409")      # a forged one is refused, even for the saved value
           expect(say(allowed, "force on")).to eq("409")
         ensure
@@ -1400,8 +1548,9 @@ Spectator.describe "allow_clear_watch_history" do
 
           # The administrators are told why, can't save, and keep their own history routes
           expect(say(process, "checkbox")).to eq("unchecked notice")
-          expect(say(process, "policy on")).to eq("503")
-          expect(say(process, "policy off")).to eq("503")
+          expect(say(process, "policy on")).to eq("locked") # disabled checkbox
+          expect(say(process, "force on")).to eq("503")     # a form made by hand is refused
+          expect(say(process, "force off")).to eq("503")
           expect(say(process, "clear admin")).to eq("204")
           expect(WH.watched(WH_ADMIN, db)).to be_empty
 
@@ -1504,6 +1653,62 @@ Spectator.describe "allow_clear_watch_history" do
       end
     end
 
+    it "saves both database settings with \"Save preferences\" in one transaction, refuses a stale form, writes nothing unchanged" do
+      skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
+      compose do |db, url|
+        workers = [] of Process
+        begin
+          workers << worker(url, inline)
+          workers << worker(url, inline)
+          first, second = workers
+          version = ->(table : String) { db.query_one?("SELECT xmin::text FROM public.#{table}", as: String) }
+
+          # A page opened, then another administrator saves meanwhile
+          expect(say(first, "hold")).to eq("held") # both rendered checked, nothing saved
+          expect(say(second, "policy off")).to eq("302")
+          expect(say(second, "policy on")).to eq("302") # back to the value the first page shows
+          # The first page's change is stale: refused, nothing written
+          wh = version.call("watch_history_setting")
+          expect(say(first, "submit off off")).to eq("409")
+          expect(saved(db)).to eq([true])
+          expect(version.call("watch_history_setting")).to eq(wh)
+          expect(version.call("descriptions_setting")).to be_nil # no row inserted
+          # Its unchanged checkboxes don't conflict, and write nothing
+          expect(say(first, "submit keep keep")).to eq("302")
+          expect(version.call("watch_history_setting")).to eq(wh)
+          expect(version.call("descriptions_setting")).to be_nil
+
+          # A fresh page: both changed, saved together (one transaction)
+          expect(say(first, "hold")).to eq("held")
+          expect(say(first, "submit off off")).to eq("302")
+          expect(saved(db)).to eq([false])
+          expect(db.query_all("SELECT enabled FROM public.descriptions_setting", as: Bool)).to eq([false])
+          expect(version.call("descriptions_setting")).to eq(version.call("watch_history_setting"))
+          # Applied by the other process on its next request
+          expect(say(second, "checkbox")).to eq("unchecked")
+          expect(say(second, "dcheckbox")).to eq("unchecked")
+          expect(say(second, "clear member")).to eq("403")
+
+          # The same page saved again (no change): nothing written
+          before = {version.call("descriptions_setting"), version.call("watch_history_setting")}
+          expect(say(first, "hold")).to eq("held")
+          expect(say(first, "submit keep keep")).to eq("302")
+          expect({version.call("descriptions_setting"), version.call("watch_history_setting")}).to eq(before)
+
+          # One setting changed by each of two pages opened at the same
+          # time: both kept (an unchanged checkbox doesn't revert the other)
+          expect(say(first, "hold")).to eq("held")
+          expect(say(second, "hold")).to eq("held")
+          expect(say(first, "submit on keep")).to eq("302")
+          expect(say(second, "submit keep on")).to eq("302")
+          expect(saved(db)).to eq([true])
+          expect(db.query_all("SELECT enabled FROM public.descriptions_setting", as: Bool)).to eq([true])
+        ensure
+          workers.each { |process| stop(process) }
+        end
+      end
+    end
+
     it "keeps one value for every process when two of them save at the same time" do
       skip "run this file alone with #{DisposablePg::ENV_KEY} (disposable server)" unless WH.db?
       compose do |db, url|
@@ -1518,8 +1723,12 @@ Spectator.describe "allow_clear_watch_history" do
             first.input.flush
             second.input.puts(round.even? ? "policy on" : "policy off")
             second.input.flush
-            expect(first.output.gets).to eq("302")
-            expect(second.output.gets).to eq("302")
+            # Each one renders its page then saves it: the second one to
+            # commit is refused (409, nothing written) when the first one
+            # committed after its page was rendered
+            answers = [first.output.gets, second.output.gets]
+            expect(answers.all? { |answer| {"302", "409"}.includes?(answer) }).to eq(true), answers.inspect
+            expect(answers).to contain("302")
 
             rows = saved(db)
             expect(rows.size).to eq(1) # a single row, whole
@@ -1565,46 +1774,55 @@ Spectator.describe "allow_clear_watch_history" do
       end
     end
 
-    it "saves it from its own route only, after the policy, never with the configuration file" do
+    it "is saved by the preferences form only (no route of its own), checked before anything is written" do
       route = File.read(File.join(SRC, "routes/preferences.cr"))
       start = route.index!("def self.update(env)")
-      update = route[start...route.index!("env.redirect referer\n  end", start)]
-      expect(update).not_to contain("WatchHistory::Policy")
-      expect(update).not_to contain("WatchHistory::Store")
-
-      start = route.index!("def self.update_watch_history")
-      own = route[start...route.index!("def self.toggle_theme", start)]
-      expect(own.index!("WatchHistory::Policy.apply")).to be < own.index!("WatchHistory::Store.save")
-      expect(own).not_to contain("AdminSettings")
-      expect(own).not_to contain("update_preferences")
-      # A save that can't be made or checked is never reported as done
-      expect(own).to match(/when \.unavailable\?\s+then return Errors\.error_template\(503, /)
-      expect(own).to match(/when \.read_only\?\s+then return Errors\.error_template\(409, /)
+      update = route[start...route.index!("def self.toggle_theme", start)]
+      csrf = update.index!("Tokens.validate_request(")
+      preflight = update.index!("AdminPolicies.preflight(policies)")
+      commit = update.index!("AdminPolicies.commit(policies)")
+      file = update.index!("AdminSettings.save(admin_settings")
+      personal = update.index!("Invidious::Database::Users.update_preferences(user)")
+      expect(csrf < preflight && preflight < update.index!("AdminSettings.preflight(changed)")).to eq(true)
+      expect(update.index!("AdminSettings.preflight(changed)") < commit && commit < file && file < personal).to eq(true)
+      expect(update).not_to contain("WatchHistory::Store.save")
+      expect(route).not_to contain("def self.update_watch_history")
+      expect(route).not_to contain("def self.update_descriptions")
 
       routing = File.read(File.join(SRC, "routing.cr"))
-      expect(routing).to contain(%(post "/preferences/watch_history", Routes::PreferencesRoute, :update_watch_history))
-      expect(Invidious::RestrictedMode::ALLOWED_ROUTES).to contain("POST /preferences/watch_history")
+      expect(routing).not_to contain("/preferences/watch_history")
+      expect(routing).not_to contain("/preferences/descriptions")
+      expect(Invidious::RestrictedMode::ALLOWED_ROUTES).not_to contain("POST /preferences/watch_history")
+      expect(Invidious::RestrictedMode::ALLOWED_ROUTES).not_to contain("POST /preferences/descriptions")
       expect(File.read(File.join(SRC, "admin_settings.cr"))).not_to match(/allow_clear_watch_history["\]]/)
+      # Every route that writes it: the preferences form, through `AdminPolicies.commit`
+      Dir.glob(File.join(SRC, "**/*.cr")).each do |file|
+        next if file.ends_with?("/watch_history.cr") || file.ends_with?("/admin_policies.cr")
+        expect(File.read(file)).not_to contain("WatchHistory::Store.save"), file
+      end
     end
 
-    it "has its own form in the administrator section, after the preferences form, unless read-only" do
+    it "is a checkbox of the preferences form in the administrator section, nothing next to it" do
       view = File.read(File.join(SRC, "views/user/preferences.ecr"))
       admin_section = view.index!("Invidious::RestrictedMode.admin?(env.get?(\"user\")")
-      checkbox = view.index!(%(name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" form="watch_history_policy"))
+      checkbox = view.index!(%(<input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" <%))
       main_form_end = view.index!("</form>")
-      own_form = view.index!(%(<form id="watch_history_policy" action="/preferences/watch_history?referer=))
-      expect(admin_section < checkbox && checkbox < main_form_end && main_form_end < own_form).to eq(true)
-      expect(view.index!("WatchHistory::Policy::MARKER")).to be > own_form # marker and token only in its own form
-      expect(view.index!("WatchHistory::Policy::CSRF_FIELD")).to be > own_form
-      expect(view).to match(/<% if watch_history_read_only %>\s*<input id="allow_clear_watch_history" type="checkbox" disabled/)
-      expect(view).to contain("<% if watch_history_csrf_token && !watch_history_read_only %>")
+      expect(admin_section < checkbox && checkbox < main_form_end).to eq(true)
+      expect(view).not_to contain(%(form="))
+      expect(view.scan("<form").size).to eq(1)
+      expect(view.scan(%(type="submit")).size).to eq(1)
+      expect(view).not_to contain("preferences_allow_clear_watch_history_description")
 
       locale = JSON.parse(File.read(File.join(ROOT, "locales/en-US.json")))
-      {"preferences_watch_history_policy_read_only_env", "preferences_watch_history_policy_save",
-       "preferences_watch_history_policy_unavailable", "preferences_watch_history_policy_missing_table",
-       "preferences_watch_history_policy_save_failed", "preferences_watch_history_policy_forbidden",
-       "preferences_watch_history_policy_invalid_token", "watch_history_removal_unavailable"}.each do |key|
+      {"preferences_watch_history_policy_read_only_env", "preferences_watch_history_policy_unavailable",
+       "preferences_watch_history_policy_missing_table", "preferences_admin_policies_conflict",
+       "preferences_admin_policies_save_unknown", "preferences_admin_settings_save_partial",
+       "watch_history_removal_unavailable"}.each do |key|
         expect(locale[key]?).not_to be_nil, key
+      end
+      {"preferences_watch_history_policy_save", "preferences_watch_history_policy_forbidden",
+       "preferences_watch_history_policy_invalid_token", "preferences_allow_clear_watch_history_description"}.each do |key|
+        expect(locale[key]?).to be_nil, key
       end
       expect(locale["preferences_watch_history_policy_read_only_env"].as_s).to contain(WHStore::ENV_KEY)
       {"check_tables: true", "invidious --migrate", "config/sql/watch_history_setting.sql"}.each do |way|

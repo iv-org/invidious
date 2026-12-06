@@ -11,6 +11,7 @@ require "../../src/invidious/restricted_mode.cr"
 require "../../src/invidious/admin_settings.cr"
 require "../../src/invidious/descriptions.cr"
 require "../../src/invidious/watch_history.cr"
+require "../../src/invidious/admin_policies.cr"
 require "../../src/invidious/database/nonces.cr"
 require "../../src/invidious/database/migration.cr"
 require "../../src/invidious/database/migrator.cr"
@@ -41,7 +42,8 @@ require "../../src/invidious/database/migrations/*"
 {% end %}
 
 private alias Store = Invidious::Descriptions::Store
-private alias Policy = Invidious::Descriptions::Policy
+private alias Policies = Invidious::AdminPolicies
+private alias WHStore = Invidious::WatchHistory::Store
 private alias AdminSettings = Invidious::AdminSettings
 
 private POLICY_ADMIN = "parent@spec.invalid"
@@ -200,19 +202,6 @@ private def policy_user(email) : Invidious::User
     watched:           [] of String,
     feed_needs_update: false,
   })
-end
-
-private def descriptions_request : HTTP::Request
-  HTTP::Request.new("POST", "/preferences/descriptions?referer=%2Ffeed%2Fpopular")
-end
-
-# What the description form posts (`descriptions_enabled` *on* or absent)
-private def admin_form(sid = ADMIN_SID, on = true, token : String? = nil, marker = true) : HTTP::Params
-  params = HTTP::Params.new
-  params[Policy::MARKER] = "1" if marker
-  params[Policy::CSRF_FIELD] = token || Policy.csrf_token(sid, HMAC_KEY)
-  params["descriptions_enabled"] = "on" if on
-  params
 end
 
 private def change(path : String, value) : {Array(String), String}
@@ -917,106 +906,166 @@ Spectator.describe "descriptions_enabled in the database" do
   end
 end
 
-Spectator.describe Invidious::Descriptions::Policy do
-  let(config) { AdminSettings.load_text(CONFIG_TEXT) } # descriptions_enabled: false
-  let(admin) { policy_user(POLICY_ADMIN) }
-  let(child) { policy_user(POLICY_CHILD) }
+# `allow_clear_watch_history` saved by the administrators, in memory
+private class MemoryWatchHistory < Invidious::WatchHistory::Store::Backend
+  property saved : Bool? = nil
+  property version : String? = nil
+  getter writes = 0
+
+  def read : Bool?
+    @saved
+  end
+
+  def read_versioned : {Bool, String?}?
+    @saved.try { |value| {value, @version} }
+  end
+
+  def write(value : Bool) : Nil
+    @writes += 1
+    @saved = value
+  end
+end
+
+Spectator.describe Invidious::AdminPolicies do
+  let(config) { AdminSettings.load_text(CONFIG_TEXT) } # descriptions_enabled: false, allow_clear_watch_history: true
   let(backend) { MemoryBackend.new }
+  let(watch_history) { MemoryWatchHistory.new }
 
-  before_each { use_backend(backend) }
-  after_each { use_backend(nil) }
-
-  private def apply(params, user, sid)
-    Policy.apply(params, user, sid, descriptions_request, config, HMAC_KEY)
+  before_each do
+    use_backend(backend)
+    WHStore.configure(env_override: false)
+    WHStore.backend = watch_history
   end
 
-  it "asks for the administrator's change with a token of their session, changes nothing itself" do
-    expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
-    expect(Policy.wanted(admin_form)).to eq(true)
-    backend.saved = false
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged) # already saved
-    expect(backend.writes).to eq(0)
+  after_each do
+    use_backend(nil)
+    WHStore.configure(env_override: false)
+    WHStore.backend = nil
   end
 
-  it "saves an explicit choice while nothing is saved, even the configuration value" do
-    # Empty table, the configuration says false: false is still saved, so
-    # that a later configuration change doesn't override the choice
-    expect(Store.state(config).source.configuration?).to eq(true)
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
-    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
+  # The fields of a form whose checkboxes were rendered as *rendered*,
+  # signed for *sid*, with the checkboxes *checked*
+  private def form(rendered : Hash(String, String), checked = [] of String, sid = ADMIN_SID) : HTTP::Params
+    baseline = rendered.to_json
+    params = HTTP::Params.new
+    params[Policies::BASELINE_FIELD] = baseline
+    params[Policies::SIGNATURE_FIELD] = Policies.signature(baseline, sid, HMAC_KEY)
+    checked.each { |name| params[name] = "on" }
+    params
   end
 
-  it "never reports success when the saved value can't be read or the table is missing, false included" do
+  private def rendered(descriptions = "off:", watch_history = "on:") : Hash(String, String)
+    {Store::KEY => descriptions, WHStore::KEY => watch_history}
+  end
+
+  private def changes(params : HTTP::Params, sid = ADMIN_SID)
+    Policies.changes(params, sid, HMAC_KEY)
+  end
+
+  it "renders both settings from one read each: value and version, locked when they can't be changed" do
+    snapshot = Policies.snapshot(config)
+    expect(Policies.baseline(snapshot)).to eq(%({"descriptions_enabled":"off:","allow_clear_watch_history":"on:"}))
+    expect(backend.reads).to eq(1)
+
+    backend.saved = true
+    watch_history.saved = false
+    watch_history.version = "42"
+    expect(Policies.baseline(Policies.snapshot(config))).to eq(%({"descriptions_enabled":"on:","allow_clear_watch_history":"off:42"}))
+
+    backend.missing = true
+    WHStore.configure(env_override: true)
+    snapshot = Policies.snapshot(config)
+    expect(Policies.baseline(snapshot)).to eq(%({"descriptions_enabled":"locked","allow_clear_watch_history":"locked"}))
+    expect(snapshot[Store::KEY].locked_reason).to eq("preferences_descriptions_missing_table")
+    expect(snapshot[WHStore::KEY].locked_reason).to eq("preferences_watch_history_policy_read_only_env")
+  end
+
+  it "signs the baseline for the session only" do
+    baseline = %({"descriptions_enabled":"off:","allow_clear_watch_history":"on:"})
+    expect(Policies.signature(baseline, ADMIN_SID, HMAC_KEY)).to eq(Policies.signature(baseline, ADMIN_SID, HMAC_KEY))
+    expect(Policies.signature(baseline, ADMIN_SID, HMAC_KEY)).not_to eq(Policies.signature(baseline, CHILD_SID, HMAC_KEY))
+    expect(Policies.signature(baseline, ADMIN_SID, HMAC_KEY)).not_to eq(Policies.signature(baseline, ADMIN_SID, "another-key"))
+    expect(Policies.signature(baseline, ADMIN_SID, HMAC_KEY)).not_to eq(Policies.signature(baseline.sub("on:", "off:"), ADMIN_SID, HMAC_KEY))
+  end
+
+  it "takes only the checkboxes changed from the values they were rendered with (absent: off)" do
+    expect(changes(form(rendered, [WHStore::KEY]))).to be_empty # both unchanged
+    expect(changes(form(rendered, [Store::KEY, WHStore::KEY]))).to eq([Policies::Change.new(Store::KEY, false, nil, true)])
+    expect(changes(form(rendered("on:7", "on:9")))).to eq([
+      Policies::Change.new(Store::KEY, true, "7", false),
+      Policies::Change.new(WHStore::KEY, true, "9", false),
+    ])
+  end
+
+  it "ignores a form without baseline (earlier version) and a checkbox rendered locked, whatever they carry" do
+    old = HTTP::Params.new
+    old[Store::KEY] = "on"
+    expect(changes(old)).to be_empty
+    expect(changes(HTTP::Params.new)).to be_empty
+    expect(changes(form(rendered("locked", "locked"), [Store::KEY]))).to be_empty
+    expect(changes(form(rendered("locked", "on:")))).to eq([Policies::Change.new(WHStore::KEY, true, nil, false)])
+  end
+
+  it "refuses a baseline that isn't signed for the session, or isn't one of this version" do
+    unsigned = form(rendered)
+    unsigned.delete_all(Policies::SIGNATURE_FIELD)
+    expect { changes(unsigned) }.to raise_error(Policies::InvalidBaseline)
+    expect { changes(form(rendered, sid: CHILD_SID)) }.to raise_error(Policies::InvalidBaseline)
+    tampered = form(rendered)
+    tampered[Policies::BASELINE_FIELD] = rendered("on:").to_json
+    expect { changes(tampered) }.to raise_error(Policies::InvalidBaseline)
+    [{Store::KEY => "off:"}, rendered("maybe"), rendered("off:x"), rendered.merge({"other" => "on:"})].each do |baseline|
+      expect { changes(form(baseline)) }.to raise_error(Policies::StaleForm)
+    end
+    params = form(rendered)
+    params[Policies::BASELINE_FIELD] = "[]"
+    params[Policies::SIGNATURE_FIELD] = Policies.signature("[]", ADMIN_SID, HMAC_KEY)
+    expect { changes(params) }.to raise_error(Policies::StaleForm)
+  end
+
+  it "writes a change only over the value and version it was made from; agrees with the same value without writing" do
+    change = Policies::Change.new(Store::KEY, true, "7", false)
+    expect(Policies.write?(change, true, "7", false)).to eq(true)
+    expect(Policies.write?(change, false, "8", true)).to eq(false) # already saved by someone else
+    expect { Policies.write?(change, true, "8", false) }.to raise_error(Policies::Conflict) # changed back and forth meanwhile
+    expect { Policies.write?(change, nil, nil, true) }.to raise_error(Policies::Conflict)   # the row was gone
+    # Nothing saved when rendered: written even when it is the configuration value
+    fresh = Policies::Change.new(Store::KEY, false, nil, true)
+    expect(Policies.write?(fresh, nil, nil, false)).to eq(true)
+    expect(Policies.write?(Policies::Change.new(Store::KEY, true, nil, false), nil, nil, true)).to eq(true)
+    expect { Policies.write?(fresh, false, "1", false) }.to raise_error(Policies::Conflict) # saved meanwhile
+  end
+
+  it "checks before writing: read-only, unavailable, conflicts" do
+    change = Policies::Change.new(Store::KEY, false, nil, true)
+    use_backend(backend, env_override: true)
+    expect { Policies.preflight([change], config) }.to raise_error(Policies::ReadOnly)
+    use_backend(backend)
     backend.failing = true
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
-    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
+    expect { Policies.preflight([change], config) }.to raise_error(Policies::Unavailable)
     backend.failing = false
     backend.missing = true
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
-    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Unavailable)
-    expect(Policy::Outcome::Unavailable.error?).to eq(true)
-    # Authorization first
-    expect(apply(admin_form(CHILD_SID), child, CHILD_SID)).to eq(Policy::Outcome::Forbidden)
-    expect(apply(admin_form(token: "not json"), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
+    expect { Policies.preflight([change], config) }.to raise_error(Policies::Unavailable)
+    backend.missing = false
+    Policies.preflight([change], config)
+    Policies.preflight([] of Policies::Change, config)
     expect(backend.writes).to eq(0)
   end
 
-  it "compares with the current shared value, not the process one" do
-    backend.saved = true # saved by another process; the configuration says false
-    expect(apply(admin_form(on: true), admin, ADMIN_SID)).to eq(Policy::Outcome::Unchanged)
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
+  it "commits only the changed settings, nothing when there is none" do
+    Policies.commit([] of Policies::Change, config)
+    expect(backend.reads + backend.writes + watch_history.writes).to eq(0)
+    Policies.commit([Policies::Change.new(WHStore::KEY, true, nil, false)], config)
+    expect(watch_history.saved).to eq(false)
+    expect(watch_history.writes).to eq(1)
+    expect(backend.writes).to eq(0)
+    expect(backend.saved).to be_nil
   end
 
-  it "matches the administrator without regard to case (no identity drift)" do
-    expect(apply(admin_form, policy_user("PARENT@spec.invalid"), ADMIN_SID)).to eq(Policy::Outcome::Change)
-    expect(apply(admin_form, policy_user("parent@spec.invalid.evil"), ADMIN_SID)).to eq(Policy::Outcome::Forbidden)
-  end
-
-  it "ignores a form without the marker (older form): an absent checkbox doesn't turn it off" do
-    backend.saved = true
-    expect(apply(admin_form(on: false, marker: false), admin, ADMIN_SID)).to eq(Policy::Outcome::Absent)
-    expect(apply(admin_form(on: false, marker: false), child, CHILD_SID)).to eq(Policy::Outcome::Absent)
-    expect(apply(HTTP::Params.new, nil, nil)).to eq(Policy::Outcome::Absent)
+  it "reports an unknown outcome when the storage doesn't confirm the write, without its error message" do
+    backend.lost_ack = true
+    expect { Policies.commit([Policies::Change.new(Store::KEY, false, nil, true)], config) }.to raise_error(Policies::OutcomeUnknown, "the write wasn't confirmed (IO::Error)")
     expect(backend.saved).to eq(true)
-  end
-
-  it "refuses an ordinary account, even with a valid token of its own session" do
-    expect(apply(admin_form(CHILD_SID), child, CHILD_SID)).to eq(Policy::Outcome::Forbidden)
-    expect(apply(admin_form(ADMIN_SID), child, CHILD_SID)).to eq(Policy::Outcome::Forbidden)
-  end
-
-  it "refuses anonymous requests" do
-    expect(apply(admin_form, nil, nil)).to eq(Policy::Outcome::Forbidden)
-    expect(apply(admin_form, nil, ADMIN_SID)).to eq(Policy::Outcome::Forbidden)
-  end
-
-  it "refuses a missing, foreign, forged or out of scope token" do
-    missing = admin_form
-    missing.delete(Policy::CSRF_FIELD)
-    expect(apply(missing, admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-
-    other_session = admin_form(token: Policy.csrf_token(CHILD_SID, HMAC_KEY))
-    expect(apply(other_session, admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-
-    forged = admin_form(token: Policy.csrf_token(ADMIN_SID, "another-key"))
-    expect(apply(forged, admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-
-    other_scope = Invidious::Helpers::Tokens.generate_response(ADMIN_SID, {":playlist_ajax"}, HMAC_KEY)
-    expect(apply(admin_form(token: other_scope), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-    preferences_scope = Invidious::Helpers::Tokens.generate_response(ADMIN_SID, {":preferences"}, HMAC_KEY)
-    expect(apply(admin_form(token: preferences_scope), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-
-    expect(apply(admin_form(token: "not json"), admin, ADMIN_SID)).to eq(Policy::Outcome::InvalidToken)
-  end
-
-  it "is read-only only for INVIDIOUS_DESCRIPTIONS_ENABLED, not for an inline configuration" do
-    configure_file(nil, inline: true)
-    expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::Change)
-    use_backend(backend, env_override: true)
-    expect(apply(admin_form, admin, ADMIN_SID)).to eq(Policy::Outcome::ReadOnly)
-    # Even when the form asks for the environment value (false here)
-    expect(apply(admin_form(on: false), admin, ADMIN_SID)).to eq(Policy::Outcome::ReadOnly)
-    configure_file(nil)
   end
 end
 
@@ -1086,25 +1135,18 @@ Spectator.describe "descriptions policy sources" do
     expect(Invidious::RestrictedMode.admin_email?("parent@spec.invalid", Config.from_yaml(%(admins: ["Parent@Spec.Invalid"])))).to eq(true)
   end
 
-  it "saves descriptions_enabled from its own route only, after the policy, never from the preferences form" do
+  it "saves descriptions_enabled with the preferences form only (no route of its own), after the checks" do
     route = File.read(File.join(SRC, "routes/preferences.cr"))
     start = route.index!("def self.update(env)")
-    update = route[start...route.index!("env.redirect referer\n  end", start)]
-    expect(update).not_to contain("Descriptions::Policy")
-    expect(update).not_to contain("Descriptions::Store")
+    update = route[start...route.index!("def self.toggle_theme", start)]
+    expect(update).not_to contain("Descriptions::Store.save")
+    expect(update.index!("AdminPolicies.preflight")).to be < update.index!("AdminPolicies.commit")
+    expect(update.index!("AdminPolicies.commit")).to be < update.index!("AdminSettings.save")
     expect(update.index!("AdminSettings.save")).to be < update.index!("Invidious::Database::Users.update_preferences")
     expect(route).not_to contain(%(CONFIG.descriptions_enabled = ))
-
-    start = route.index!("def self.update_descriptions")
-    descriptions = route[start...route.index!("def self.update_watch_history", start)]
-    expect(descriptions.index!("Descriptions::Policy.apply")).to be < descriptions.index!("Descriptions::Store.save")
-    expect(descriptions).not_to contain("AdminSettings")
-    expect(descriptions).not_to contain("update_preferences")
-    # A save that can't be made or checked is never reported as done
-    expect(descriptions).to match(/when \.unavailable\?\s+then return Errors\.error_template\(503, /)
-
+    expect(route).not_to contain("update_descriptions")
     routing = File.read(File.join(SRC, "routing.cr"))
-    expect(routing).to contain(%(post "/preferences/descriptions", Routes::PreferencesRoute, :update_descriptions))
+    expect(routing).not_to contain("/preferences/descriptions")
   end
 
   it "writes the administrator settings in one place only (no whole configuration dump)" do
@@ -1116,24 +1158,24 @@ Spectator.describe "descriptions policy sources" do
     end
   end
 
-  it "has its own form for the descriptions in the administrator section, next to Search, unless read-only" do
+  it "is a compact checkbox of the preferences form, next to Search, disabled when it can't be changed" do
     view = File.read(File.join(SRC, "views/user/preferences.ecr"))
     admin = view.index!("Invidious::RestrictedMode.admin?(env.get?(\"user\")")
     search = view.index!(%(id="search_enabled"))
-    checkbox = view.index!(%(name="descriptions_enabled" id="descriptions_enabled" type="checkbox" form="descriptions_policy"))
+    checkbox = view.index!(%(<input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" <%))
     main_form_end = view.index!("</form>")
-    own_form = view.index!(%(<form id="descriptions_policy" action="/preferences/descriptions?referer=))
-    expect(admin < search && search < checkbox && checkbox < main_form_end && main_form_end < own_form).to eq(true)
-    expect(view.index!("Policy::MARKER")).to be > own_form # marker and token only in its own form
-    expect(view.index!("Policy::CSRF_FIELD")).to be > own_form
-    expect(view).to contain(%(<button type="submit" form="descriptions_policy"))
-    expect(view).to match(/<% if descriptions_read_only %>\s*<input id="descriptions_enabled" type="checkbox" disabled/)
-    expect(view).to contain("<% if descriptions_csrf_token && !descriptions_read_only %>")
-    # The administrators are told why (database unreadable, table missing)
-    expect(view).to contain(%(<% if descriptions_notice = descriptions_state.try { |state| Invidious::Descriptions::Store.notice(state) } %>))
+    expect(admin < search && search < checkbox && checkbox < main_form_end).to eq(true)
+    expect(view).to contain(%(<input id="descriptions_enabled" type="checkbox" disabled))
+    expect(view).not_to contain("descriptions_policy")
+    expect(view).not_to contain("preferences_descriptions_enabled_description")
+    expect(view.index!("AdminPolicies::BASELINE_FIELD")).to be < main_form_end
+    expect(view.index!("AdminPolicies::SIGNATURE_FIELD")).to be < main_form_end
     locale = JSON.parse(File.read(File.join(__DIR__, "../../locales/en-US.json")))
-    {"preferences_descriptions_unavailable", "preferences_descriptions_missing_table"}.each do |key|
+    {"preferences_descriptions_unavailable", "preferences_descriptions_missing_table", "preferences_descriptions_read_only_env"}.each do |key|
       expect(locale[key]?).not_to be_nil
+    end
+    {"preferences_descriptions_save", "preferences_descriptions_forbidden", "preferences_descriptions_invalid_token"}.each do |key|
+      expect(locale[key]?).to be_nil
     end
     expect(locale["preferences_descriptions_missing_table"].as_s).to contain("check_tables")
     expect(locale["preferences_descriptions_missing_table"].as_s).to contain("--migrate")

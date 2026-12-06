@@ -298,6 +298,11 @@
                 <%# Only the settings changed from these values are saved (`Invidious::AdminSettings`) %>
                 <input type="hidden" name="<%= Invidious::AdminSettings::BASELINE_FIELD %>" value="<%= HTML.escape(admin_settings_baseline.to_s) %>">
                 <input type="hidden" name="<%= Invidious::AdminSettings::CSRF_FIELD %>" value="<%= HTML.escape(admin_settings_csrf_token.to_s) %>">
+                <%# The values the database settings' checkboxes are rendered with, signed for the session (`Invidious::AdminPolicies`) %>
+                <% if admin_policies_baseline %>
+                <input type="hidden" name="<%= Invidious::AdminPolicies::BASELINE_FIELD %>" value="<%= HTML.escape(admin_policies_baseline.to_s) %>">
+                <input type="hidden" name="<%= Invidious::AdminPolicies::SIGNATURE_FIELD %>" value="<%= HTML.escape(admin_policies_signature.to_s) %>">
+                <% end %>
 
                 <div class="pure-control-group">
                     <label for="admin_default_home"><%= I18n.translate(locale, "preferences_default_home_label") %></label>
@@ -336,18 +341,12 @@
 
                 <div class="pure-control-group">
                     <label for="descriptions_enabled"><%= I18n.translate(locale, "preferences_descriptions_enabled_label") %></label>
-                    <% if descriptions_read_only %>
-                    <input id="descriptions_enabled" type="checkbox" disabled <% if descriptions_state.try &.value %>checked<% end %>>
-                    <span class="preference-description" id="descriptions_enabled_read_only"><%= I18n.translate(locale, descriptions_read_only) %></span>
+                    <% descriptions_control = admin_policies.try &.[Invidious::Descriptions::Store::KEY]? %>
+                    <% if descriptions_control && descriptions_control.editable? && admin_policies_baseline %>
+                    <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" <% if descriptions_control.value %>checked<% end %>>
                     <% else %>
-                    <%# Own form (`descriptions_policy`, after this one): saved alone, with its button %>
-                    <input name="descriptions_enabled" id="descriptions_enabled" type="checkbox" form="descriptions_policy" <% if descriptions_state.try &.value %>checked<% end %>>
-                    <button type="submit" form="descriptions_policy" id="descriptions_save" class="pure-button"><%= I18n.translate(locale, "preferences_descriptions_save") %></button>
+                    <input id="descriptions_enabled" type="checkbox" disabled <% if descriptions_control.try &.value %>checked<% end %> title="<%= HTML.escape(I18n.translate(locale, descriptions_control.try(&.locked_reason) || "preferences_descriptions_unavailable")) %>">
                     <% end %>
-                    <% if descriptions_notice = descriptions_state.try { |state| Invidious::Descriptions::Store.notice(state) } %>
-                    <span class="preference-description" id="descriptions_enabled_unavailable"><%= I18n.translate(locale, descriptions_notice) %></span>
-                    <% end %>
-                    <span class="preference-description"><%= I18n.translate(locale, "preferences_descriptions_enabled_description") %></span>
                 </div>
 
                 <div class="pure-control-group">
@@ -372,18 +371,12 @@
 
                 <div class="pure-control-group">
                     <label for="allow_clear_watch_history"><%= I18n.translate(locale, "preferences_allow_clear_watch_history_label") %></label>
-                    <% if watch_history_read_only %>
-                    <input id="allow_clear_watch_history" type="checkbox" disabled <% if watch_history_state.try &.value %>checked<% end %>>
-                    <span class="preference-description" id="allow_clear_watch_history_read_only"><%= I18n.translate(locale, watch_history_read_only) %></span>
+                    <% watch_history_control = admin_policies.try &.[Invidious::WatchHistory::Store::KEY]? %>
+                    <% if watch_history_control && watch_history_control.editable? && admin_policies_baseline %>
+                    <input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" <% if watch_history_control.value %>checked<% end %>>
                     <% else %>
-                    <%# Own form (`watch_history_policy`, after this one): saved alone, with its button %>
-                    <input name="allow_clear_watch_history" id="allow_clear_watch_history" type="checkbox" form="watch_history_policy" <% if watch_history_state.try &.value %>checked<% end %>>
-                    <button type="submit" form="watch_history_policy" id="watch_history_policy_save" class="pure-button"><%= I18n.translate(locale, "preferences_watch_history_policy_save") %></button>
+                    <input id="allow_clear_watch_history" type="checkbox" disabled <% if watch_history_control.try &.value %>checked<% end %> title="<%= HTML.escape(I18n.translate(locale, watch_history_control.try(&.locked_reason) || "preferences_watch_history_policy_unavailable")) %>">
                     <% end %>
-                    <% if watch_history_notice = watch_history_state.try { |state| Invidious::WatchHistory::Store.notice(state) } %>
-                    <span class="preference-description" id="allow_clear_watch_history_unavailable"><%= I18n.translate(locale, watch_history_notice) %></span>
-                    <% end %>
-                    <span class="preference-description"><%= I18n.translate(locale, "preferences_allow_clear_watch_history_description") %></span>
                 </div>
 
                 <div class="pure-control-group">
@@ -435,16 +428,4 @@
             </div>
         </fieldset>
     </form>
-    <% if descriptions_csrf_token && !descriptions_read_only %>
-    <form id="descriptions_policy" action="/preferences/descriptions?referer=<%= URI.encode_www_form(referer) %>" method="post">
-        <input type="hidden" name="<%= Invidious::Descriptions::Policy::MARKER %>" value="1">
-        <input type="hidden" name="<%= Invidious::Descriptions::Policy::CSRF_FIELD %>" value="<%= HTML.escape(descriptions_csrf_token.to_s) %>">
-    </form>
-    <% end %>
-    <% if watch_history_csrf_token && !watch_history_read_only %>
-    <form id="watch_history_policy" action="/preferences/watch_history?referer=<%= URI.encode_www_form(referer) %>" method="post">
-        <input type="hidden" name="<%= Invidious::WatchHistory::Policy::MARKER %>" value="1">
-        <input type="hidden" name="<%= Invidious::WatchHistory::Policy::CSRF_FIELD %>" value="<%= HTML.escape(watch_history_csrf_token.to_s) %>">
-    </form>
-    <% end %>
 </div>

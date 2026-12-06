@@ -5,8 +5,8 @@ require "yaml"
 # The instance settings the administrators change from their preferences
 # (`POST /preferences`, administrator section), and the only place they are
 # written. `descriptions_enabled` and `allow_clear_watch_history` aren't
-# among them: each has its own form and is stored in the database
-# (`Invidious::Descriptions::Store`, `Invidious::WatchHistory::Store`).
+# among them: they are posted by the same form but stored in the database
+# (`Invidious::AdminPolicies`).
 #
 # Source and precedence (highest first), the same as when the
 # configuration is loaded (`Config.load`):
@@ -205,8 +205,7 @@ module Invidious::AdminSettings
 
     # The administrator section of the preferences form *body*, as it has
     # always been read (an absent checkbox is off). `descriptions_enabled`
-    # and `allow_clear_watch_history` aren't read (see `Descriptions::Policy`
-    # and `WatchHistory::Policy`).
+    # and `allow_clear_watch_history` aren't read (see `AdminPolicies`).
     def self.from_form(body : HTTP::Params, config : Config) : Values
       feed_menu = [] of String
       4.times do |index|
@@ -306,6 +305,16 @@ module Invidious::AdminSettings
     config = Config.from_yaml(text)
     config.process_deprecation(IO::Memory.new)
     return config
+  end
+
+  # Checks, before anything is written (here or in the database), that the
+  # settings *changed* can be written: raises `Error` when one of them is
+  # written to the configuration file and the file or its directory can't
+  # be written. Not a guarantee (the save can still fail), it avoids writing
+  # the database settings of the same form (`AdminPolicies`) for nothing.
+  def preflight(changed : Set(Array(String))) : Nil
+    return if @@path.nil? || changed.none? { |path| persisted?(path[0]) }
+    raise Error.new("the configuration file or its directory can't be written") if !writable?
   end
 
   # Writes the settings *changed* (all of them when nil) of *values* that

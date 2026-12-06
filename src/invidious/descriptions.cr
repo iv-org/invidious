@@ -163,7 +163,11 @@ module Invidious::Descriptions::Store
     MissingTable  # the table doesn't exist: fails closed
   end
 
-  record State, value : Bool, source : Source
+  # *version*: the version of the saved row (changes on every save, see
+  # `Backend#read_versioned`), nil when nothing is saved or the storage has
+  # no versions. Used to tell whether it changed after a form was rendered
+  # (`Invidious::AdminPolicies`).
+  record State, value : Bool, source : Source, version : String? = nil
 
   # Where the administrators' value is stored
   abstract class Backend
@@ -174,6 +178,12 @@ module Invidious::Descriptions::Store
     # Saves *value*. Raises (`MissingTable` included) when it can't be
     # saved.
     abstract def write(value : Bool) : Nil
+
+    # The saved value and the version of the saved row, nil when none was
+    # saved. Storages without versions: none (nil).
+    def read_versioned : {Bool, String?}?
+      read.try { |value| {value, nil.as(String?)} }
+    end
   end
 
   # The `descriptions_setting` table (see config/sql/descriptions_setting.sql
@@ -184,6 +194,8 @@ module Invidious::Descriptions::Store
     # SQLSTATE undefined_table
     UNDEFINED_TABLE = "42P01"
 
+    getter db : DB::Database
+
     def initialize(@db : DB::Database)
     end
 
@@ -191,6 +203,13 @@ module Invidious::Descriptions::Store
     # not run) raises `MissingTable`: it isn't the same as nothing saved.
     def read : Bool?
       @db.query_one?("SELECT enabled FROM #{TABLE} WHERE id", as: Bool)
+    rescue ex : PQ::PQError
+      raise missing(ex)
+    end
+
+    # The row version is its `xmin` (the transaction that wrote it last)
+    def read_versioned : {Bool, String?}?
+      @db.query_one?("SELECT enabled, xmin::text FROM #{TABLE} WHERE id", as: {Bool, String}).try { |row| {row[0], row[1].as(String?)} }
     rescue ex : PQ::PQError
       raise missing(ex)
     end
@@ -254,7 +273,7 @@ module Invidious::Descriptions::Store
   private def read_state(config : Config) : State
     return State.new(config.descriptions_enabled, Source::Environment) if @@env_override
     saved = begin
-      backend.read
+      backend.read_versioned
     rescue ex : MissingTable
       {% if @top_level.has_constant?(:LOGGER) %}
         LOGGER.error("descriptions_enabled: #{ex.message}, descriptions are only sent to the administrators")
@@ -267,7 +286,7 @@ module Invidious::Descriptions::Store
       return State.new(false, Source::Unavailable)
     end
     return State.new(config.descriptions_enabled, Source::Configuration) if saved.nil?
-    return State.new(saved, Source::Database)
+    return State.new(saved[0], Source::Database, saved[1])
   end
 
   # The current value of `descriptions_enabled`
@@ -304,78 +323,17 @@ module Invidious::Descriptions::Store
     end
   end
 
+  # The value that applies while nothing is saved (configuration or
+  # default)
+  def configured(config : Config = CONFIG) : Bool
+    config.descriptions_enabled
+  end
+
   # The translation key explaining why the setting can't be changed from
   # the preferences, nil when it can
   def read_only_reason : String?
     return "preferences_descriptions_read_only_env" if @@env_override
     return nil
-  end
-end
-
-# The administrators' change of `descriptions_enabled` from the preferences
-# form (`POST /preferences`).
-#
-# Only considered when the form says it carries the setting (`MARKER`): an
-# older form, or any other preferences save, leaves it as it is (an absent
-# checkbox doesn't turn it off). Then it must come from an authenticated
-# administrator with a CSRF token of their session (`Tokens`). It is
-# compared with the saved value only: while nothing is saved, an explicit
-# choice is saved even if it is the configuration value; while the saved
-# value can't be read (or the table is missing), nothing is reported as
-# done. It is posted
-# by its own form (`POST /preferences/descriptions`), separate from the
-# other administrator settings (configuration file): a change is saved alone
-# (`Store.save`) and only applies once saved.
-module Invidious::Descriptions::Policy
-  extend self
-
-  MARKER     = "descriptions_policy_form"
-  CSRF_FIELD = "descriptions_csrf_token"
-  # Only valid for the description form (`POST /preferences/descriptions`)
-  CSRF_SCOPE = ":preferences/descriptions"
-
-  enum Outcome
-    Absent       # the form doesn't carry the setting: unchanged
-    Unchanged    # same value as the saved one
-    Change       # to be saved (`.wanted`)
-    Forbidden    # not an authenticated administrator
-    InvalidToken # missing or wrong CSRF token
-    ReadOnly     # set by the environment (see `Store.read_only_reason`)
-    Unavailable  # the saved value can't be read, or no table (`Store.notice`)
-
-    def error? : Bool
-      forbidden? || invalid_token? || read_only? || unavailable?
-    end
-  end
-
-  # CSRF token for the administrator form of the session *sid*
-  def csrf_token(sid : String, key : String = HMAC_KEY) : String
-    Invidious::Helpers::Tokens.generate_response(sid, {CSRF_SCOPE}, key, 2.hours)
-  end
-
-  # The value the form *body* asks for
-  def wanted(body : HTTP::Params) : Bool
-    body[Store::KEY]? == "on"
-  end
-
-  # Decides what to do with the setting of the form *body*. Changes
-  # nothing.
-  def apply(body : HTTP::Params, user : Invidious::User?, sid : String?, request : HTTP::Request,
-            config : Config = CONFIG, key : String = HMAC_KEY) : Outcome
-    return Outcome::Absent if !body.has_key?(MARKER)
-    return Outcome::Forbidden if user.nil? || sid.nil? || !Invidious::RestrictedMode.admin?(user, config)
-
-    begin
-      Invidious::Helpers::Tokens.validate_request(body[CSRF_FIELD]?, sid, request, key)
-    rescue
-      return Outcome::InvalidToken
-    end
-
-    return Outcome::ReadOnly if Store.read_only_reason # even when equal
-    state = Store.state(config)
-    return Outcome::Unavailable if Store.notice(state)
-    return Outcome::Unchanged if state.source.database? && wanted(body) == state.value
-    return Outcome::Change
   end
 end
 
