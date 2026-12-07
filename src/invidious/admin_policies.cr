@@ -154,7 +154,7 @@ module Invidious::AdminPolicies
     rescue ex
       raise StaleForm.new("the baseline can't be read (#{ex.class})")
     end
-    if baseline.keys.sort != FIELDS.to_a.sort || !baseline.values.all? { |value| value == LOCKED || value.matches?(/\A(on|off):[0-9]*\z/) }
+    if baseline.keys.sort! != FIELDS.to_a.sort || !baseline.values.all? { |value| value == LOCKED || value.matches?(/\A(on|off):[0-9]*\z/) }
       raise StaleForm.new("the baseline isn't one of this version")
     end
 

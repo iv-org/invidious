@@ -110,7 +110,7 @@ module Invidious::Database::Playlists
       SQL
 
     row = conn.query_one?(request, id, as: {String?, Array(Int64)?})
-    return nil if row.nil?
+    return if row.nil?
     return Locked.new(row[0] || "", row[1] || [] of Int64)
   end
 

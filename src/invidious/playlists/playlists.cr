@@ -205,7 +205,7 @@ struct InvidiousPlaylist
 
   # Offset, in the listing, of the video whose `index` value is *index*
   def listing_offset(index : Int64?) : Int32?
-    return nil if index.nil?
+    return if index.nil?
     return (@approved_index || self.index).index(index)
   end
 

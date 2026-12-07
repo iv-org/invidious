@@ -143,10 +143,10 @@ module Invidious::AdminSettings
   # kept), nil if there is none
   def target_path : String?
     path = @@path
-    return nil if path.nil?
+    return if path.nil?
     return File.realpath(path)
   rescue File::Error
-    return nil
+    return
   end
 
   # Whether the configuration file and its directory can be written
@@ -288,7 +288,7 @@ module Invidious::AdminSettings
       raise StaleForm.new("the baseline of the form can't be read (#{ex.class})")
     end
     entries = values.entries
-    if baseline.keys.sort != entries.map(&.[0].join('.')).sort
+    if baseline.keys.sort! != entries.map(&.[0].join('.')).sort!
       raise StaleForm.new("the baseline of the form isn't one of this version")
     end
     entries.reject { |(path, value)| baseline[path.join('.')] == value }.map(&.[0]).to_set
@@ -535,13 +535,13 @@ module Invidious::AdminSettings
       raise Error.new("the configuration directory can't be locked (#{ex.class})")
     end
     begin
-      deadline = Time.monotonic + @@lock_timeout
+      deadline = monotonic_now + @@lock_timeout
       loop do
         begin
           lock.flock_exclusive(blocking: false)
           break
-        rescue ex : IO::Error
-          raise Error.new("the configuration file is locked by another save") if Time.monotonic >= deadline
+        rescue IO::Error
+          raise Error.new("the configuration file is locked by another save") if monotonic_now >= deadline
           sleep 50.milliseconds
         end
       end
@@ -549,6 +549,16 @@ module Invidious::AdminSettings
     ensure
       lock.close
     end
+  end
+
+  # Reading of the monotonic clock: `Time.instant` from Crystal 1.19
+  # (where `Time.monotonic` is deprecated), `Time.monotonic` before it
+  private def monotonic_now
+    {% if compare_versions(Crystal::VERSION, "1.19.0") >= 0 %}
+      Time.instant
+    {% else %}
+      Time.monotonic
+    {% end %}
   end
 
   # ———— In place edition of the configuration file ————
@@ -634,7 +644,7 @@ module Invidious::AdminSettings
     def read : Mapping?
       YAML::PullParser.new(@text) do |parser|
         parser.read_next
-        return nil if parser.kind.stream_end?
+        return if parser.kind.stream_end?
         parser.read_document_start
         root = case parser.kind
                when .mapping_start?

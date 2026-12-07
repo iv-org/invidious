@@ -73,9 +73,9 @@ module Invidious::WatchHistory
   # Why *user* can't remove videos from their own watch history, nil when
   # they can. Administrators first: the setting isn't read for them.
   def refusal(user : Invidious::User, config : Config = CONFIG) : Refusal?
-    return nil if Invidious::RestrictedMode.admin?(user, config)
+    return if Invidious::RestrictedMode.admin?(user, config)
     state = Store.state(config)
-    return nil if state.value
+    return if state.value
     return Refusal.new(503, UNAVAILABLE, UNAVAILABLE_MESSAGE) if Store.notice(state)
     return Refusal.new(403, REFUSED, REFUSED_MESSAGE)
   end
@@ -304,7 +304,6 @@ module Invidious::WatchHistory::Store
     case state.source
     when .missing_table? then "preferences_watch_history_policy_missing_table"
     when .unavailable?   then "preferences_watch_history_policy_unavailable"
-    else                      nil
     end
   end
 
@@ -318,7 +317,7 @@ module Invidious::WatchHistory::Store
   # the preferences, nil when it can
   def read_only_reason : String?
     return "preferences_watch_history_policy_read_only_env" if @@env_override
-    return nil
+    return
   end
 end
 

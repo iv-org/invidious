@@ -84,7 +84,7 @@ module DisposablePg
     others = databases.reject { |name| DEFAULT_DATABASES.includes?(name) || NAME.matches?(name) }
     return "the server has other databases (#{others.size})" if !others.empty?
     return "the server has roles of its own (#{roles})" if roles != 0
-    return nil
+    return
   end
 
   # A new, empty database, verified before it is returned

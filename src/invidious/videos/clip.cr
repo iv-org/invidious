@@ -8,10 +8,10 @@ module Invidious::Videos::Clip
   # resolve it to a video.
   def resolve(clip_id : String) : {String, String?}?
     response = YoutubeAPI.resolve_url("https://www.youtube.com/clip/#{clip_id}")
-    return nil if response["error"]?
+    return if response["error"]?
 
     video_id = response.dig?("endpoint", "watchEndpoint", "videoId").try &.as_s?
-    return nil if video_id.nil?
+    return if video_id.nil?
 
     return {video_id, response.dig?("endpoint", "watchEndpoint", "params").try &.as_s?}
   end

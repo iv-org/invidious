@@ -54,7 +54,7 @@ module Invidious::Database::Users
         SQL
       if current
         merged = current + videos
-        merged = move_to_end ? merged.reverse.uniq.reverse : merged.uniq
+        merged = move_to_end ? merged.reverse.uniq!.reverse! : merged.uniq
         # Only adds: every video of the history is still there
         raise "watch history import would remove videos" if !(current - merged).empty?
         conn.exec("UPDATE users SET watched = $1 WHERE email = $2", merged, user.email)

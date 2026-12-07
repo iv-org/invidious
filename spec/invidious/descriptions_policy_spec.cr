@@ -1,5 +1,5 @@
 require "../spec_helper"
-require "../disposable_pg_helper"
+require "../support/disposable_pg_helper"
 require "file_utils"
 require "../../src/invidious/exceptions.cr"
 require "../../src/invidious/jobs.cr"
@@ -156,7 +156,7 @@ end
 # Fresh, isolated PostgreSQL fixtures for the database examples: each
 # example gets its own new, empty, named database (`iv_desc_spec_<pid>_<random>`)
 # on a throwaway server given by IV_DESCRIPTIONS_SPEC_PG, see
-# `DisposablePg` (spec/disposable_pg_helper.cr) for the procedure and what
+# `DisposablePg` (spec/support/disposable_pg_helper.cr) for the procedure and what
 # is refused. Nothing is ever dropped, truncated or deleted.
 private alias DescriptionsPgFixture = DisposablePg
 private DESCRIPTIONS_FIXTURE = "iv_desc_spec_"
@@ -178,7 +178,7 @@ if worker_db = ENV["IV_DESCRIPTIONS_SPEC_WORKER_DB"]?
       begin
         Store.save(line == "save true")
         STDOUT.puts "saved"
-      rescue ex : Store::Error
+      rescue Store::Error
         STDOUT.puts "refused"
       end
     else
@@ -394,7 +394,7 @@ Spectator.describe Invidious::AdminSettings do
     it "refuses the save, and doesn't undo it, when the mode of the file changes during the save" do
       File.chmod(path, 0o640)
       # An operator tightens the mode after the save read it
-      AdminSettings.before_replace = ->(temp : String) { File.chmod(path, 0o600); nil }
+      AdminSettings.before_replace = ->(_temp : String) { File.chmod(path, 0o600); nil }
       begin
         expect { AdminSettings.save(values_of(config, login: false), config) }.to raise_error(AdminSettings::Error, /changed during the save/)
       ensure

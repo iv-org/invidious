@@ -169,8 +169,6 @@ module Invidious::Routes::BeforeAll
                  nil
                when .starts_with?("/hashtag/")
                  "search"
-               else
-                 nil
                end
 
     if page_key && !CONFIG.page_enabled?(page_key)

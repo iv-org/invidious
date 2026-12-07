@@ -31,7 +31,7 @@ Spectator.describe Config do
         pages_enabled:
           popular: false
           search: false
-      YAML
+        YAML
 
       # Keys that are not set keep their default
       expect(config.page_enabled?("trending")).to eq(true)
@@ -44,7 +44,7 @@ Spectator.describe Config do
         popular_enabled: false
         pages_enabled:
           popular: true
-      YAML
+        YAML
 
       expect(config.page_enabled?("popular")).to eq(true)
     end
@@ -54,7 +54,7 @@ Spectator.describe Config do
         popular_enabled: false
         pages_enabled:
           search: false
-      YAML
+        YAML
 
       expect(config.page_enabled?("popular")).to eq(false)
       expect(config.page_enabled?("search")).to eq(false)
@@ -69,7 +69,7 @@ Spectator.describe Config do
   it "Deprecated popular_enabled still works" do
     config = construct_config <<-YAML
       popular_enabled: false
-    YAML
+      YAML
 
     expect(config.page_enabled?("popular")).to eq(false)
   end
@@ -85,7 +85,7 @@ Spectator.describe Config do
           popular: false
           trending: false
           search: false
-      YAML
+        YAML
 
       expect(config.restricted_mode.enabled).to eq(false)
     end
@@ -96,7 +96,7 @@ Spectator.describe Config do
         restricted_mode:
           enabled: true
           allowed_channels: ["UC4QobU6STFB0P71PMvOGN5A"]
-      YAML
+        YAML
 
       expect(config.restricted_mode.enabled).to eq(true)
       # Administrators' subscriptions are an explicit opt-in
@@ -110,7 +110,7 @@ Spectator.describe Config do
         restricted_mode:
           enabled: true
           admin_subscriptions: true
-      YAML
+        YAML
 
       expect(config.restricted_mode.admin_subscriptions).to eq(true)
       expect(config.restricted_mode_errors).to be_empty
@@ -121,7 +121,7 @@ Spectator.describe Config do
         restricted_mode:
           enabled: true
           allowed_channels: ["UC4QobU6STFB0P71PMvOGN5A", "not-a-channel"]
-      YAML
+        YAML
 
       expect(config.restricted_mode_errors.size).to eq(1)
       expect(config.restricted_mode_errors[0]).to contain("not-a-channel")
@@ -130,14 +130,14 @@ Spectator.describe Config do
     it "refuses a directly reachable companion unless request verification is confirmed" do
       yaml = ->(confirmed : Bool) do
         <<-YAML
-        invidious_companion_key: "0123456789abcdef"
-        invidious_companion:
-          - private_url: "http://companion:8282/companion"
-            public_url: "https://companion.example.com/companion"
-        restricted_mode:
-          enabled: true
-          companion_verify_requests: #{confirmed}
-        YAML
+          invidious_companion_key: "0123456789abcdef"
+          invidious_companion:
+            - private_url: "http://companion:8282/companion"
+              public_url: "https://companion.example.com/companion"
+          restricted_mode:
+            enabled: true
+            companion_verify_requests: #{confirmed}
+          YAML
       end
 
       expect(construct_config(yaml.call(false)).restricted_mode_errors.size).to eq(1)
@@ -151,7 +151,7 @@ Spectator.describe Config do
           - private_url: "http://companion:8282/companion"
         restricted_mode:
           enabled: true
-      YAML
+        YAML
 
       # Config.load sets builtin_proxy for companions without a public_url
       config.invidious_companion.each(&.builtin_proxy=(true))
@@ -165,15 +165,15 @@ Spectator.describe Config do
       # reachable companion was accepted without request verification.
       yaml = ->(public_url : String, confirmed : Bool) do
         <<-YAML
-        invidious_companion_key: "0123456789abcdef"
-        invidious_companion:
-          - private_url: "http://companion:8282/companion"
-            public_url: "#{public_url}"
-            builtin_proxy: true
-        restricted_mode:
-          enabled: true
-          companion_verify_requests: #{confirmed}
-        YAML
+          invidious_companion_key: "0123456789abcdef"
+          invidious_companion:
+            - private_url: "http://companion:8282/companion"
+              public_url: "#{public_url}"
+              builtin_proxy: true
+          restricted_mode:
+            enabled: true
+            companion_verify_requests: #{confirmed}
+          YAML
       end
 
       {
@@ -194,7 +194,7 @@ Spectator.describe Config do
       config = construct_config <<-YAML
         restricted_mode:
           allowed_channels: ["not-a-channel"]
-      YAML
+        YAML
 
       expect(config.restricted_mode_errors).to be_empty
     end

@@ -319,7 +319,6 @@ module Invidious::Descriptions::Store
     case state.source
     when .missing_table? then "preferences_descriptions_missing_table"
     when .unavailable?   then "preferences_descriptions_unavailable"
-    else                      nil
     end
   end
 
@@ -333,7 +332,7 @@ module Invidious::Descriptions::Store
   # the preferences, nil when it can
   def read_only_reason : String?
     return "preferences_descriptions_read_only_env" if @@env_override
-    return nil
+    return
   end
 end
 

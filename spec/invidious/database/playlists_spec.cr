@@ -93,6 +93,16 @@ private module PlaylistSpec
     })
   end
 
+  # Reading of the monotonic clock: `Time.instant` from Crystal 1.19
+  # (where `Time.monotonic` is deprecated), `Time.monotonic` before it
+  def monotonic_now
+    {% if compare_versions(Crystal::VERSION, "1.19.0") >= 0 %}
+      Time.instant
+    {% else %}
+      Time.monotonic
+    {% end %}
+  end
+
   # Inserts a playlist of *size* videos ("seed0", "seed1", ... with the
   # index values 1, 2, ...) and returns its ID. The rows are written with
   # plain SQL, not with the methods under test.
@@ -119,7 +129,7 @@ private module PlaylistSpec
   def state(plid : String) : PlaylistState?
     playlist = PG_DB.query_one?("SELECT index, video_count, updated FROM playlists WHERE id = $1",
       plid, as: {Array(Int64), Int32, Time})
-    return nil if playlist.nil?
+    return if playlist.nil?
     return PlaylistState.new(playlist[0], playlist[1], playlist[2], rows(plid))
   end
 
@@ -166,11 +176,11 @@ private module PlaylistSpec
           )
           SELECT count(*) FROM blocked
           SQL
-        deadline = Time.monotonic + 20.seconds
+        deadline = monotonic_now + 20.seconds
         loop do
           waiting = PG_DB.query_one(waiting_request, gate_pid, as: Int64)
           break if waiting == writers.size
-          raise "#{waiting} of #{writers.size} writers are waiting for the playlist" if Time.monotonic > deadline
+          raise "#{waiting} of #{writers.size} writers are waiting for the playlist" if monotonic_now > deadline
           sleep 5.milliseconds
         end
       ensure
@@ -363,9 +373,9 @@ Spectator.describe Invidious::Database::Playlists do
     it "reports an import interrupted by the deletion of the playlist, without writing" do
       # Regression: the import stopped silently and was reported as complete
       missing = "#{seed(0)}missing"
-      expect {
+      expect do
         Invidious::User::Import.append_imported_video(video(missing, "newvideo001", 73), "Deleted list")
-      }.to raise_error(ImportInterruptedException, /"Deleted list" was deleted while it was being imported: that playlist and the videos already imported into it are gone\. .*the other data it had already imported is kept/)
+      end.to raise_error(ImportInterruptedException, /"Deleted list" was deleted while it was being imported: that playlist and the videos already imported into it are gone\. .*the other data it had already imported is kept/)
       expect(PlaylistSpec.rows(missing)).to be_empty
     end
   end

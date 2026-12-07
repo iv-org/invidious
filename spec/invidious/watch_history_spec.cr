@@ -1,6 +1,6 @@
 require "../spec_helper"
 require "../parsers_helper"
-require "../disposable_pg_helper"
+require "../support/disposable_pg_helper"
 require "digest/md5"
 require "file_utils"
 require "http_proxy"
@@ -332,7 +332,7 @@ private module WatchHistorySpec
   # no such form.
   def browser_form(page : String) : {String, HTTP::Params}?
     document = XML.parse_html(page)
-    form = document.xpath_node(%q(//form[starts-with(@action, "/preferences")])) || return nil
+    form = document.xpath_node(%q(//form[starts-with(@action, "/preferences")])) || return
     params = HTTP::Params.new
     form.xpath_nodes(".//input[@name] | .//select[@name]").each do |control|
       next if control["disabled"]?
@@ -360,7 +360,7 @@ private module WatchHistorySpec
   # checkbox can't be changed (disabled: read-only or unavailable).
   def save_policy(on : Bool) : Result?
     page = call("GET", "/preferences?referer=%2Ffeed%2Fhistory", user(WH_ADMIN)).body
-    return nil if !page.matches?(/<input name="allow_clear_watch_history"/)
+    return if !page.matches?(/<input name="allow_clear_watch_history"/)
     action, params = browser_form(page).not_nil!
     params.delete_all(WHStore::KEY)
     params[WHStore::KEY] = "on" if on
@@ -1025,7 +1025,7 @@ Spectator.describe "allow_clear_watch_history" do
         action, fields = WH.page_form
         expect(action).to eq("/preferences?referer=%2Ffeed%2Fhistory")
         expect(fields[WHStore::KEY]?).to eq("on")
-        expect(JSON.parse(fields[Policies::BASELINE_FIELD]).as_h.keys.sort).to eq(Policies::FIELDS.to_a.sort)
+        expect(JSON.parse(fields[Policies::BASELINE_FIELD]).as_h.keys.sort!).to eq(Policies::FIELDS.to_a.sort)
         expect(fields[Policies::SIGNATURE_FIELD]).to eq(Policies.signature(fields[Policies::BASELINE_FIELD], WH_SID[WH_ADMIN], HMAC_KEY))
 
         policy.saved = false # e.g. by another process
@@ -1213,10 +1213,10 @@ Spectator.describe "allow_clear_watch_history" do
         when body = rendered.receive then body
         when timeout(30.seconds) then "timeout"
         end
-        raw = page.match(/name="#{Invidious::AdminSettings::BASELINE_FIELD}" value="([^"]*)"/).not_nil![1]
+        raw = page.match!(/name="#{Invidious::AdminSettings::BASELINE_FIELD}" value="([^"]*)"/)[1]
         baseline = JSON.parse(HTML.unescape(raw)).as_h
         {"popular", "trending", "search"}.each do |name|
-          checked = page.match(/<input name="#{name}_enabled"[^>]*>/).not_nil![0].includes?("checked")
+          checked = page.match!(/<input name="#{name}_enabled"[^>]*>/)[0].includes?("checked")
           expect(checked.to_s).to eq(baseline["pages_enabled.#{name}"].as_s), name
         end
       ensure
@@ -1800,7 +1800,7 @@ Spectator.describe "allow_clear_watch_history" do
             # commit is refused (409, nothing written) when the first one
             # committed after its page was rendered
             answers = [first.output.gets, second.output.gets]
-            expect(answers.all? { |answer| {"302", "409"}.includes?(answer) }).to eq(true), answers.inspect
+            expect(answers.all? { |code| {"302", "409"}.includes?(code) }).to eq(true), answers.inspect
             expect(answers).to contain("302")
 
             rows = saved(db)
@@ -1869,9 +1869,9 @@ Spectator.describe "allow_clear_watch_history" do
       expect(Invidious::RestrictedMode::ALLOWED_ROUTES).not_to contain("POST /preferences/descriptions")
       expect(File.read(File.join(SRC, "admin_settings.cr"))).not_to match(/allow_clear_watch_history["\]]/)
       # Every route that writes it: the preferences form, through `AdminPolicies.commit`
-      Dir.glob(File.join(SRC, "**/*.cr")).each do |file|
-        next if file.ends_with?("/watch_history.cr") || file.ends_with?("/admin_policies.cr")
-        expect(File.read(file)).not_to contain("WatchHistory::Store.save"), file
+      Dir.glob(File.join(SRC, "**/*.cr")).each do |source|
+        next if source.ends_with?("/watch_history.cr") || source.ends_with?("/admin_policies.cr")
+        expect(File.read(source)).not_to contain("WatchHistory::Store.save"), source
       end
     end
 

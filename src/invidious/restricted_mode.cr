@@ -296,7 +296,7 @@ module Invidious::RestrictedMode
     when "POST /api/v1/auth/subscriptions/:ucid"
       targets << Target.new(Kind::Channel, params["ucid"]? || "")
     else
-      return nil
+      return
     end
 
     check_continuation(targets, key, req)
@@ -452,14 +452,14 @@ module Invidious::RestrictedMode
     raw.split('&') do |part|
       next if part.empty?
       key, _, value = part.partition('=')
-      return nil if !COMPANION_PARAM_NAME_REGEX.matches?(key)
+      return if !COMPANION_PARAM_NAME_REGEX.matches?(key)
       values << value if key == name
     end
 
-    return nil if values.size != 1
+    return if values.size != 1
     return URI.decode_www_form(values[0])
   rescue
-    return nil
+    return
   end
 
   private def urlencoded?(content_type : String?) : Bool
@@ -500,7 +500,7 @@ module Invidious::RestrictedMode
   # by the block (nil when the clip can't be resolved). A clip whose ID is
   # malformed, or whose source can't be resolved, is refused.
   def resolve_clips(targets : Array(Target)?, & : String -> String?) : Array(Target)?
-    return nil if targets.nil?
+    return if targets.nil?
 
     return targets.map do |target|
       next target if !target.kind.clip?
@@ -522,7 +522,7 @@ module Invidious::RestrictedMode
     return source
   rescue ex
     LOGGER.debug("RestrictedMode: unable to resolve the clip #{clip_id}: #{ex.message}")
-    return nil
+    return
   end
 
   # Source video of *clip_id* that `check` approved for this request, or
@@ -533,7 +533,7 @@ module Invidious::RestrictedMode
 
   # :ditto:
   def checked_clip_source(source : ClipSource?, clip_id : String) : ClipSource?
-    return nil if source.nil? || source.clip_id != clip_id || !validate_video_id(source.video_id)
+    return if source.nil? || source.clip_id != clip_id || !validate_video_id(source.video_id)
     return source
   end
 
@@ -733,7 +733,9 @@ module Invidious::RestrictedMode
   # requester instead of linking to a refusal. Unchanged otherwise.
   def hide_youtube_playlists(items : Array(T), approval : Approval?) : Array(T) forall T
     return items if approval.nil?
-    return items.reject(&.is_a?(SearchPlaylist))
+    # (A block, not `reject(SearchPlaylist)`: that one narrows the element
+    # type, to `Array(NoReturn)` for a listing of playlists only)
+    return items.select { |item| !item.is_a?(SearchPlaylist) }
   end
 
   def filter_ucid(items : Array(T), approval : Approval?) : Array(T) forall T
@@ -760,8 +762,8 @@ module Invidious::RestrictedMode
 
   # :ditto:
   def approval(env : HTTP::Server::Context, user : Invidious::User?) : Approval?
-    return nil if !active?
-    return nil if admin?(user)
+    return if !active?
+    return if admin?(user)
 
     if cached = env.get?("restricted_mode_approval")
       return cached.as(Approval)
@@ -792,7 +794,7 @@ module Invidious::RestrictedMode
     return get_video(id).ucid
   rescue ex
     LOGGER.debug("RestrictedMode: unable to resolve the channel of #{id}: #{ex.message}")
-    return nil
+    return
   end
 
   # Checks the request. Returns false (and halts the request with a 403)
@@ -841,7 +843,7 @@ module Invidious::RestrictedMode
   # Nil for the other requests (their requester is only looked up when they
   # are checked).
   def early_requester(request : HTTP::Request, config : Config = CONFIG, & : -> Invidious::User?) : EarlyRequester?
-    return nil if !companion_body_checked?(request)
+    return if !companion_body_checked?(request)
     user = yield
     return EarlyRequester.new(user, admin?(user, config))
   end
@@ -874,12 +876,12 @@ module Invidious::RestrictedMode
   # administrator's body is never read (see `.check`).
   def companion_raw_body(request : HTTP::Request) : String?
     return "" if !companion_body_checked?(request)
-    return nil if (request.content_length || 0) > MAX_COMPANION_BODY_SIZE
+    return if (request.content_length || 0) > MAX_COMPANION_BODY_SIZE
 
     body = request.body
     return "" if body.nil?
     raw = IO::Sized.new(body, MAX_COMPANION_BODY_SIZE + 1).gets_to_end
-    return nil if raw.bytesize > MAX_COMPANION_BODY_SIZE
+    return if raw.bytesize > MAX_COMPANION_BODY_SIZE
 
     # Read to the end: replayed from memory
     request.body = IO::Memory.new(raw)
@@ -887,10 +889,10 @@ module Invidious::RestrictedMode
   end
 
   private def json_video_id(env : HTTP::Server::Context) : String?
-    return nil if env.request.method != "POST" || env.route.path != "/api/v1/auth/playlists/:plid/videos"
+    return if env.request.method != "POST" || env.route.path != "/api/v1/auth/playlists/:plid/videos"
     return env.params.json["videoId"]?.try &.as?(String)
   rescue
-    return nil
+    return
   end
 
   # Refuses the request from `before_all` (see `check`)

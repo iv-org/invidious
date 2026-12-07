@@ -95,7 +95,6 @@ private def resolve(id : String) : String?
   case id
   when APPROVED_VIDEO then APPROVED_UCID
   when OTHER_VIDEO    then UNAPPROVED_UCID
-  else                     nil
   end
 end
 
@@ -120,18 +119,19 @@ end
 # Renderer of a post or a comment, with the fields read by
 # Channels::Community.extract_channel_community
 private def post_renderer(author : String?, id_field : String, id : String) : JSON::Any
-  endpoint = author ? %(, "authorEndpoint": {"browseEndpoint": {"browseId": "#{author}"},
-    "commandMetadata": {"webCommandMetadata": {"url": "/channel/#{author}"}}}) : ""
-  JSON.parse(%({
-    "#{id_field}": "#{id}",
-    "authorText": {"runs": [{"text": "Author"}]},
-    "authorThumbnail": {"thumbnails": [{"url": "https://yt3.ggpht.com/a/s48-c-k"}]},
-    "contentText": {"runs": [{"text": "Hello"}]},
-    "publishedTimeText": {"runs": [{"text": "1 day ago"}]},
-    "actionButtons": {"commentActionButtonsRenderer": {"likeButton": {"toggleButtonRenderer":
-      {"accessibilityData": {"accessibilityData": {"label": "5 likes"}}}}}}
-    #{endpoint}
-  }))
+  endpoint = author ? %(, "authorEndpoint": {"browseEndpoint": {"browseId": "#{author}"}, "commandMetadata": {"webCommandMetadata": {"url": "/channel/#{author}"}}}) : ""
+  JSON.parse(<<-JSON)
+    {
+      "#{id_field}": "#{id}",
+      "authorText": {"runs": [{"text": "Author"}]},
+      "authorThumbnail": {"thumbnails": [{"url": "https://yt3.ggpht.com/a/s48-c-k"}]},
+      "contentText": {"runs": [{"text": "Hello"}]},
+      "publishedTimeText": {"runs": [{"text": "1 day ago"}]},
+      "actionButtons": {"commentActionButtonsRenderer": {"likeButton": {"toggleButtonRenderer":
+        {"accessibilityData": {"accessibilityData": {"label": "5 likes"}}}}}}
+      #{endpoint}
+    }
+    JSON
 end
 
 # Reply continuation of a post, the way YouTube sends it (parsed by
@@ -144,8 +144,10 @@ end
 private def raw_post(author : String?, post_id : String = "Ugkx123", replies : Bool = false) : JSON::Any
   thread = {"post" => JSON.parse({"backstagePostRenderer" => post_renderer(author, "postId", post_id)}.to_json)}
   if replies
-    thread["comments"] = JSON.parse(%({"backstageCommentsRenderer": {"moreText": {"simpleText": "3 comments"},
-      "continuations": [{"nextContinuationData": {"continuation": "#{post_replies_token(author || "")}"}}]}}))
+    thread["comments"] = JSON.parse(<<-JSON)
+      {"backstageCommentsRenderer": {"moreText": {"simpleText": "3 comments"},
+      "continuations": [{"nextContinuationData": {"continuation": "#{post_replies_token(author || "")}"}}]}}
+      JSON
   end
   JSON.parse({"backstagePostThreadRenderer" => thread}.to_json)
 end
@@ -764,11 +766,13 @@ Spectator.describe Invidious::RestrictedMode do
     end
 
     it "prunes the recommendations of a video" do
-      raw = %({"relatedVideos": [
-        {"id": "#{APPROVED_VIDEO}", "ucid": "#{APPROVED_UCID}"},
-        {"id": "#{OTHER_VIDEO}", "ucid": "#{UNAPPROVED_UCID}"},
-        {"id": "#{UNKNOWN_VIDEO}"}
-      ]})
+      raw = <<-JSON
+        {"relatedVideos": [
+          {"id": "#{APPROVED_VIDEO}", "ucid": "#{APPROVED_UCID}"},
+          {"id": "#{OTHER_VIDEO}", "ucid": "#{UNAPPROVED_UCID}"},
+          {"id": "#{UNKNOWN_VIDEO}"}
+        ]}
+        JSON
       video = Video.new({id: APPROVED_VIDEO, info: JSON.parse(raw).as_h, updated: Time.utc})
 
       RM.prune_video!(video, approval)
@@ -861,13 +865,15 @@ Spectator.describe Invidious::RestrictedMode do
     end
 
     it "strips every continuation from comments and community posts" do
-      comments = JSON.parse(%({
-        "videoId": "#{APPROVED_VIDEO}", "commentCount": 2, "continuation": "next",
-        "comments": [
-          {"commentId": "a", "content": "continuation", "replies": {"replyCount": 3, "continuation": "replies"}},
-          {"commentId": "b", "replyCount": 0}
-        ]
-      }))
+      comments = JSON.parse(<<-JSON)
+        {
+          "videoId": "#{APPROVED_VIDEO}", "commentCount": 2, "continuation": "next",
+          "comments": [
+            {"commentId": "a", "content": "continuation", "replies": {"replyCount": 3, "continuation": "replies"}},
+            {"commentId": "b", "replyCount": 0}
+          ]
+        }
+        JSON
 
       stripped = RM.strip_continuations(comments)
       expect(stripped["continuation"]?).to be_nil
@@ -882,15 +888,17 @@ Spectator.describe Invidious::RestrictedMode do
     end
 
     it "renders no next page or replies link without a continuation" do
-      comments = JSON.parse(%({
-        "videoId": "#{APPROVED_VIDEO}", "continuation": "next-page-token",
-        "comments": [{
-          "author": "a", "authorThumbnails": [], "authorId": "#{APPROVED_UCID}", "authorUrl": "/channel/#{APPROVED_UCID}",
-          "isEdited": false, "isPinned": false, "content": "hi", "contentHtml": "hi", "published": 0, "publishedText": "",
-          "likeCount": 0, "commentId": "c1", "authorIsChannelOwner": false,
-          "replies": {"replyCount": 2, "continuation": "replies-token"}
-        }]
-      }))
+      comments = JSON.parse(<<-JSON)
+        {
+          "videoId": "#{APPROVED_VIDEO}", "continuation": "next-page-token",
+          "comments": [{
+            "author": "a", "authorThumbnails": [], "authorId": "#{APPROVED_UCID}", "authorUrl": "/channel/#{APPROVED_UCID}",
+            "isEdited": false, "isPinned": false, "content": "hi", "contentHtml": "hi", "published": 0, "publishedText": "",
+            "likeCount": 0, "commentId": "c1", "authorIsChannelOwner": false,
+            "replies": {"replyCount": 2, "continuation": "replies-token"}
+          }]
+        }
+        JSON
 
       html = Invidious::Frontend::Comments.template_youtube(comments, "en-US", true)
       expect(html).to contain("next-page-token")
@@ -967,7 +975,6 @@ Spectator.describe Invidious::RestrictedMode do
       when CLIP_OTHER    then OTHER_VIDEO
       when "UgkxBadSource"
         "not a video id"
-      else nil
       end
     end
 
@@ -1198,11 +1205,13 @@ Spectator.describe Invidious::RestrictedMode do
     end
 
     it "filters every post of a listing" do
-      listing = JSON.parse(%({"authorId": "#{APPROVED_UCID}", "comments": [
-        {"postId": "a", "attachment": #{video_attachment(APPROVED_VIDEO, APPROVED_UCID)}},
-        {"postId": "b", "attachment": #{video_attachment(OTHER_VIDEO, UNAPPROVED_UCID)}},
-        {"postId": "c"}
-      ]}))
+      listing = JSON.parse(<<-JSON)
+        {"authorId": "#{APPROVED_UCID}", "comments": [
+          {"postId": "a", "attachment": #{video_attachment(APPROVED_VIDEO, APPROVED_UCID)}},
+          {"postId": "b", "attachment": #{video_attachment(OTHER_VIDEO, UNAPPROVED_UCID)}},
+          {"postId": "c"}
+        ]}
+        JSON
       result = RM.filter_post_attachments(listing, approval) { |id| resolve(id) }
       expect(result["comments"].as_a.map(&.["postId"].as_s)).to eq(["a", "b", "c"])
       expect(result["comments"].as_a.map(&.as_h.has_key?("attachment"))).to eq([true, false, false])
