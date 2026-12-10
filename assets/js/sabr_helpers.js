@@ -257,9 +257,11 @@ window.SABRHelpers = (function () {
      * @returns {URL}
      */
     function proxyUrl(url, headers) {
-        var config = getProxyConfig();
         var urlObj = new URL(url.toString());
-        var newUrl = new URL(urlObj.toString());
+        // Built from the page's origin, so the instance's scheme and port are kept
+        // as they are (setting them one by one can drop a port that is the default
+        // of the old scheme but not of the new one)
+        var newUrl = new URL('/proxy' + urlObj.pathname + urlObj.search, window.location.origin);
 
         // Never let the upstream query override the proxy's own parameters.
         RESERVED_PROXY_PARAMS.forEach(function (name) { newUrl.searchParams.delete(name); });
@@ -271,10 +273,6 @@ window.SABRHelpers = (function () {
         newUrl.searchParams.set('__headers', JSON.stringify(headersArray));
 
         newUrl.searchParams.set('__host', urlObj.host);
-        newUrl.host = config.PROXY_HOST;
-        newUrl.port = config.PROXY_PORT;
-        newUrl.protocol = config.PROXY_PROTOCOL + ':';
-        newUrl.pathname = '/proxy' + urlObj.pathname;
 
         return newUrl;
     }
