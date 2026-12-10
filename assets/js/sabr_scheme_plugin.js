@@ -35,7 +35,7 @@
       if (!parts[i]) continue;
       var eq = parts[i].indexOf('=');
       if (eq === -1) {
-        // Flag-only params (init, drc, vb)
+        // Flag-only params (init, drc, vb, companionDrc)
         params[decodeURIComponent(parts[i])] = '';
       } else {
         params[decodeURIComponent(parts[i].slice(0, eq))] = decodeURIComponent(parts[i].slice(eq + 1));
@@ -729,8 +729,9 @@
       } else if (streamIsVideo) {
         videoFormatId = formatIdFromString(formatIdString);
         var audioIdString = urlAudioFormatId;
-        // Roles of the companion picked below when there is no active variant yet
-        var fallbackAudioRoles = null;
+        // Roles of the companion used when there is no active variant yet: the one
+        // in the URL (only DRC can be flagged there), or the one picked below
+        var fallbackAudioRoles = parsed.params['companionDrc'] !== undefined ? ['drc'] : null;
         if (activeVariant && activeVariant.originalAudioId) {
           audioIdString = activeVariant.originalAudioId;
         } else {

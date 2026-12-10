@@ -130,10 +130,13 @@
   // (a video format for an audio stream, an audio format for a video stream). The init
   // request can run before shaka publishes any variant track, so the scheme plugin
   // cannot always derive it from the player.
-  async function createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionFormatId) {
+  // companionDrc: the audio companion of a video stream is a DRC format, whose flag
+  // the SABR request must carry (a voice boost format is never a companion).
+  async function createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionFormatId, companionDrc) {
     var url = 'sabr:' + stream.type + '?formatId=' + encodeURIComponent(stream.originalId);
     if (companionFormatId) {
       url += (stream.type === 'audio' ? '&videoFormatId=' : '&audioFormatId=') + encodeURIComponent(companionFormatId);
+      if (companionDrc && stream.type === 'video') url += '&companionDrc';
     }
     if (format.isDrc) {
       url += '&drc';
@@ -254,7 +257,7 @@
     return stream;
   }
 
-  function createVideoStream(format, id, presentationTimeline, networkingEngine, companionAudioFormatId) {
+  function createVideoStream(format, id, presentationTimeline, networkingEngine, companionAudioFormatId, companionAudioDrc) {
     var colorGamut = format.colorPrimaries === 'BT2020' ? 'rec2020' : 'srgb';
     var hdr = 'SDR';
     if (format.colorTransferCharacteristics === 'SMPTEST2084') {
@@ -281,7 +284,7 @@
       segmentIndex: null,
       createSegmentIndex: function () {
         return createSegmentIndexOnce(stream, indexState, function () {
-          return createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionAudioFormatId);
+          return createMediaSegmentIndex(format, stream, presentationTimeline, networkingEngine, companionAudioFormatId, companionAudioDrc);
         });
       },
       closeSegmentIndex: function () { closeSegmentIndexOf(stream, indexState); },
@@ -565,6 +568,7 @@
     }
     var companionVideoFormatId = companionVideoFormat ? buildFormatId(companionVideoFormat) : undefined;
     var companionAudioFormatId = companionAudioFormat ? buildFormatId(companionAudioFormat) : undefined;
+    var companionAudioDrc = !!(companionAudioFormat && companionAudioFormat.isDrc);
 
     for (var i3 = 0; i3 < formats.length; i3++) {
       var format = formats[i3];
@@ -572,7 +576,7 @@
         if (isRejectedAudioFormat(format)) continue;
         audioStreams.push(createAudioStream(format, currentId++, hasDrcAudio, hasVoiceBoostAudio, presentationTimeline, networkingEngine, companionVideoFormatId));
       } else if (!this._config.disableVideo) {
-        videoStreams.push(createVideoStream(format, currentId++, presentationTimeline, networkingEngine, companionAudioFormatId));
+        videoStreams.push(createVideoStream(format, currentId++, presentationTimeline, networkingEngine, companionAudioFormatId, companionAudioDrc));
       }
     }
 
