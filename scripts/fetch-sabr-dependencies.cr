@@ -27,7 +27,9 @@ SABR_DEPENDENCIES = {
     # tarball => destination
     "files" => {
       "package/dist/shaka-player.ui.js" => "shaka-player.ui.js",
-      "package/dist/controls.css"       => "controls.css",
+      # Readable build, served by non-release builds (see SHAKA_PLAYER_SCRIPT)
+      "package/dist/shaka-player.ui.debug.js" => "shaka-player.ui.debug.js",
+      "package/dist/controls.css"             => "controls.css",
     },
   },
   "youtubei.js" => {
