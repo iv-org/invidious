@@ -1732,7 +1732,13 @@ var SABRPlayer = (function () {
         if (!manifestUri) {
           // No SABR URL available - fall back to DASH.
           var dashManifest = await videoInfo.toDash({ manifest_options: { captions_format: 'vtt', include_thumbnails: false } });
-          manifestUri = 'data:application/dash+xml;base64,' + btoa(dashManifest);
+          // btoa() only takes Latin-1: encode the XML (labels like 日本語) as UTF-8 first
+          var manifestBytes = new TextEncoder().encode(dashManifest);
+          var manifestBinary = '';
+          for (var b = 0; b < manifestBytes.length; b += 0x8000) {
+            manifestBinary += String.fromCharCode.apply(null, manifestBytes.subarray(b, b + 0x8000));
+          }
+          manifestUri = 'data:application/dash+xml;base64,' + btoa(manifestBinary);
         }
       }
 
