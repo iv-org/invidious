@@ -421,7 +421,12 @@ var SABRPlayer = (function () {
         cache.set(key, result);
         result.catch(function () { cache.delete(key); });
       }
-      return result.then(function (info) { return Object.assign({}, info, { configuration: config }); });
+      // Copy the fields one by one: before Firefox 129, the answer is a
+      // MediaCapabilitiesInfo object whose fields are getters on its prototype,
+      // which Object.assign() doesn't copy (Shaka then drops every variant).
+      return result.then(function (info) {
+        return { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient, configuration: config };
+      });
     };
     cached.sabrCached = true;
     capabilities.decodingInfo = cached;
