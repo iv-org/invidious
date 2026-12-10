@@ -26,8 +26,23 @@
     // pause() called before the video exists, after loading was started (e.g. by a
     // play() with preload=0): the video then starts playing, pause it on attach
     var pendingPause = false;
-    // Seek deferred until the media has data (see attach), replaced by a newer seek
+    // Seek deferred until the media has data (see seekWhenReady)
     var deferredSeek = null;
+
+    // Shaka seeks to the load's start position once the metadata is loaded: a seek
+    // made before (the player is attached before that) would be undone, so it waits
+    // for the data. A newer seek replaces it.
+    function seekWhenReady(seconds) {
+        if (video.readyState >= 2) {
+            video.currentTime = seconds;
+            return;
+        }
+        deferredSeek = function () {
+            deferredSeek = null;
+            video.currentTime = seconds;
+        };
+        video.addEventListener('loadeddata', deferredSeek, { once: true });
+    }
 
     var player = {
         on: function (type, fn) {
@@ -52,8 +67,8 @@
                 video.removeEventListener('loadeddata', deferredSeek);
                 deferredSeek = null;
             }
-            if (video) video.currentTime = seconds;
-            else pendingTime = seconds;
+            if (!video) pendingTime = seconds;
+            else seekWhenReady(seconds);
             return player;
         },
         play: function () {
@@ -193,17 +208,7 @@
             if (pendingTime !== null) {
                 var seekTo = pendingTime;
                 pendingTime = null;
-                // Shaka seeks to the load's start position once the metadata is
-                // loaded: an earlier seek would be undone, so wait for the data.
-                if (video.readyState >= 2) {
-                    video.currentTime = seekTo;
-                } else {
-                    deferredSeek = function () {
-                        deferredSeek = null;
-                        video.currentTime = seekTo;
-                    };
-                    video.addEventListener('loadeddata', deferredSeek, { once: true });
-                }
+                seekWhenReady(seekTo);
             }
             if (pendingPlay) {
                 pendingPlay = false;
