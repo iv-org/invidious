@@ -468,6 +468,11 @@ var SABRPlayer = (function () {
     containerElement.appendChild(shakaContainer);
 
     player = new shaka.Player();
+    // Shaka draws the captions itself (and moves them above the controls) only
+    // when it knows the video container before player.attach() creates the text
+    // displayer: the UI overlay, created after attach(), sets it too late, and the
+    // browser's native captions would stay in place when the controls hide.
+    if (controls) player.setVideoContainer(shakaContainer);
     player.configure({
       abr: DEFAULT_ABR_CONFIG,
       streaming: {
