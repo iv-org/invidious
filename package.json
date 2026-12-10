@@ -6,9 +6,9 @@
     "bundle-sabr": "node scripts/bundle-sabr-libs.js"
   },
   "dependencies": {
-    "googlevideo": "5.0.1"
+    "googlevideo": "5.2.0"
   },
   "devDependencies": {
-    "esbuild": "0.27.2"
+    "esbuild": "0.28.2"
   }
 }

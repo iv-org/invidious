@@ -819,6 +819,8 @@
           playbackCookie: sabrStreamState.nextRequestPolicy?.playbackCookie
         },
         ssapPlaybackInfos: [],
+        // Repeated fields are iterated by the encoder: each one must be present
+        partialSegments: [],
         field1000: [],
         videoPlaybackUstreamerConfig: videoPlaybackUstreamerConfig
       };
