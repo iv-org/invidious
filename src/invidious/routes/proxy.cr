@@ -298,11 +298,23 @@ module Invidious::Routes::Proxy
                 # live segment, a MEDIA_END part) would wait in our buffer.
                 # A response without a body (e.g. 204) has no body_io: keep its status
                 if body_io = response.body_io?
+                  # The client doesn't decompress: the bytes read are the ones the
+                  # upstream Content-Length counts
+                  expected = response.headers["Content-Length"]?.try &.to_i64?
+                  received = 0_i64
                   buffer = Bytes.new(16 * 1024)
                   while (read = body_io.read(buffer)) > 0
                     committed = true
+                    received += read
                     env.response.output.write(buffer[0, read])
                     env.response.output.flush
+                  end
+                  # The upstream closed the connection before the end of the body:
+                  # fail like an interrupted stream (the browser connection is
+                  # closed), instead of ending the response normally and leaving the
+                  # browser waiting for the missing bytes on a kept-alive connection.
+                  if expected && received < expected
+                    raise IO::EOFError.new("upstream body ended after #{received} of #{expected} bytes")
                   end
                 end
               end
