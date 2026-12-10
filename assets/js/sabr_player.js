@@ -488,10 +488,13 @@ var SABRPlayer = (function () {
     // Caption size: 4.4% of the player's height (like Shaka's 4.4vmin in
     // fullscreen), at least 12px, read by sabr_player.css
     if (typeof ResizeObserver === 'function') {
+      // This element, not `shakaContainer`: dispose() resets that variable to null
+      // and the observer can still fire for a container being removed
+      var captionContainer = shakaContainer;
       new ResizeObserver(function () {
-        var size = Math.max(12, Math.round(shakaContainer.clientHeight * 0.044));
-        shakaContainer.style.setProperty('--sabr-caption-size', size + 'px');
-      }).observe(shakaContainer);
+        var size = Math.max(12, Math.round(captionContainer.clientHeight * 0.044));
+        captionContainer.style.setProperty('--sabr-caption-size', size + 'px');
+      }).observe(captionContainer);
     }
 
     player = new shaka.Player();
