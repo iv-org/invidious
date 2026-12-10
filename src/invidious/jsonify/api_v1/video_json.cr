@@ -248,7 +248,7 @@ module Invidious::JSONify::APIv1
                 json.field "authorUrl", "/channel/#{rv["ucid"]?}"
                 json.field "authorId", rv["ucid"]?
                 json.field "authorVerified", rv["author_verified"] == "true"
-                json.field "authorList", rv["author_list"]
+                json.field "authorList", JSON.parse(rv["author_list"]).as_a? || [] of JSON::Any
                 if rv["author_thumbnail"]?
                   json.field "authorThumbnails" do
                     json.array do
