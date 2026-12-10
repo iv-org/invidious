@@ -192,16 +192,24 @@
 
 /* Shaka 5 spinner uses full-container flex centering; do not override container position. */
 
-/* Captions/subtitles - match video.js */
-.shaka-text-container {
+/* Captions/subtitles, drawn by Shaka: .shaka-text-container > div (cue) > span.
+   The size follows the player's height (--sabr-caption-size, set by
+   sabr_player.js) instead of Shaka's fixed 20px, which covers a phone-sized
+   player. The background color is left to Shaka: the w/o shortcuts change it. */
+#sabr-player-container .shaka-text-container {
+    font-size: var(--sabr-caption-size, 20px);
     text-shadow: 1px 1px 2px #000;
+    /* Keep the captions off the bottom edge while the controls are hidden */
+    padding-bottom: 0.5em;
+    box-sizing: border-box;
 }
 
-.shaka-text-container > div > div > div {
-    background-color: rgba(0, 0, 0, 0.75) !important;
-    border-radius: 9px !important;
-    padding: 5px !important;
-    line-height: 1.5 !important;
+#sabr-player-container .shaka-text-container span {
+    padding: 0.1em 0.3em;
+    border-radius: 0.2em;
+    line-height: 1.5;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
 }
 
 /* Tooltips */

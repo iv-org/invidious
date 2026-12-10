@@ -467,6 +467,15 @@ var SABRPlayer = (function () {
 
     containerElement.appendChild(shakaContainer);
 
+    // Caption size: 4.4% of the player's height (like Shaka's 4.4vmin in
+    // fullscreen), at least 12px, read by sabr_player.css
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(function () {
+        var size = Math.max(12, Math.round(shakaContainer.clientHeight * 0.044));
+        shakaContainer.style.setProperty('--sabr-caption-size', size + 'px');
+      }).observe(shakaContainer);
+    }
+
     player = new shaka.Player();
     // Shaka draws the captions itself (and moves them above the controls) only
     // when it knows the video container before player.attach() creates the text
