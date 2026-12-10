@@ -921,6 +921,8 @@ private module Parsers
   # the channel page and likely replaces the reelItemRenderer structure. It is
   # usually (always?) encapsulated in a richItemRenderer.
   #
+  # 10-12-2026: YouTube switched Shorts view counts in `overlayMetadata`
+  # from `secondaryText.content` to `secondRow.metadataParts[].text.content`.
   module ShortsLockupViewModelParser
     extend self
     include BaseParser
@@ -940,11 +942,24 @@ private module Parsers
         "onTap", "innertubeCommand", "reelWatchEndpoint", "videoId"
       ).as_s
 
-      title = item_contents.dig("overlayMetadata", "primaryText", "content").as_s
+      title = item_contents.dig?("overlayMetadata", "primaryText", "content").try(&.as_s?) || ""
 
-      view_count = short_text_to_number(
-        item_contents.dig("overlayMetadata", "secondaryText", "content").as_s
-      )
+      # 10-12-2026: YouTube switched Shorts view counts from
+      # `overlayMetadata.secondaryText.content` to `overlayMetadata.secondRow.metadataParts[].text.content`.
+      view_count_text = item_contents.dig?("overlayMetadata", "secondaryText", "content").try(&.as_s?)
+
+      if view_count_text.nil?
+        if metadata_parts = item_contents.dig?("overlayMetadata", "secondRow", "metadataParts").try(&.as_a?)
+          view_count_part = metadata_parts.find do |part|
+            part.dig?("text", "content").try(&.as_s?).try(&.includes?("view"))
+          end
+          view_count_text = (view_count_part || metadata_parts.first?)
+            .try(&.dig?("text", "content"))
+            .try(&.as_s?)
+        end
+      end
+
+      view_count = short_text_to_number(view_count_text || "0")
 
       # Approximate to one minute, as "shorts" generally don't exceed that.
       # NOTE: The actual duration is not provided by Youtube anymore.
