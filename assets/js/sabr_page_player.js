@@ -26,14 +26,17 @@
     // pause() called before the video exists, after loading was started (e.g. by a
     // play() with preload=0): the video then starts playing, pause it on attach
     var pendingPause = false;
-    // Seek deferred until the media has data (see seekWhenReady)
+    // Seek deferred until the load's metadata (see seekWhenReady)
     var deferredSeek = null;
+    // Whether the current load's metadata is loaded: reset when a new load starts
+    var metadataLoaded = false;
 
-    // Shaka seeks to the load's start position once the metadata is loaded: a seek
-    // made before (the player is attached before that) would be undone, so it waits
-    // for the data. A newer seek replaces it.
+    // Shaka seeks to the load's start position when the metadata loads: a seek made
+    // before (the player is attached before that) would be undone, so it waits for
+    // it. Only that first moment of a load: later seeks (even to an unbuffered
+    // position) apply directly. A newer seek replaces a deferred one.
     function seekWhenReady(seconds) {
-        if (video.readyState >= 2) {
+        if (metadataLoaded) {
             video.currentTime = seconds;
             return;
         }
@@ -41,7 +44,7 @@
             deferredSeek = null;
             video.currentTime = seconds;
         };
-        video.addEventListener('loadeddata', deferredSeek, { once: true });
+        video.addEventListener('loadedmetadata', deferredSeek, { once: true });
     }
 
     var player = {
@@ -64,7 +67,7 @@
             var seconds = Number(time);
             if (!isFinite(seconds)) return player;
             if (deferredSeek) {
-                video.removeEventListener('loadeddata', deferredSeek);
+                video.removeEventListener('loadedmetadata', deferredSeek);
                 deferredSeek = null;
             }
             if (!video) pendingTime = seconds;
@@ -201,6 +204,11 @@
         attach: function (videoElement) {
             if (!videoElement || video === videoElement) return;
             video = videoElement;
+            // Shaka listens to loadedmetadata since the load started, before this:
+            // its start position is applied before a seek deferred to that event.
+            metadataLoaded = video.readyState >= 1;
+            video.addEventListener('loadedmetadata', function () { metadataLoaded = true; });
+            video.addEventListener('emptied', function () { metadataLoaded = false; });
             listeners.forEach(function (listener) { video.addEventListener(listener.type, listener.fn); });
             video.addEventListener('timeupdate', updateTimeLinks);
             video.addEventListener('ratechange', onRateChange);
