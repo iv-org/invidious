@@ -263,9 +263,9 @@ https_only: false
 ##
 ## 'user' and 'password' are optional (leave empty for an unauthenticated proxy).
 ##
-## This proxy is also used by the SABR player (/proxy route), so its video
-## streams are loaded through it too.
-## The other players load the video streams through Invidious companion,
+## This proxy is also used for the video streams of the SABR player (/proxy
+## route) and of livestreams played with "Proxy videos" (local=true).
+## The other video streams are loaded through Invidious companion,
 ## configure its proxy there:
 ## https://github.com/iv-org/invidious-companion/blob/master/config/config.example.toml
 ##
