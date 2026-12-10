@@ -574,6 +574,9 @@ var SABRPlayer = (function () {
         // Mobile keeps Shaka's touch defaults (no custom menu, double tap to seek,
         // fullscreen on rotation).
         customContextMenu: !ui.isMobile(),
+        // Mobile: a double tap seeks 10 seconds (Shaka's seekOnTaps), it must not
+        // also toggle fullscreen (it would leave fullscreen on every double tap).
+        doubleClickForFullscreen: !ui.isMobile(),
         // Shaka's default items (loop, picture in picture, copy/save the video frame)
         // plus the statistics panel.
         contextMenuElements: ['statistics', 'loop', 'picture_in_picture', 'copy_video_frame', 'save_video_frame'],
