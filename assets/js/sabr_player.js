@@ -57,6 +57,10 @@ var SABRPlayer = (function () {
 
   // Longest wait for the InnerTube session (and player script) at startup
   var SESSION_TIMEOUT_MS = 30000;
+  // Longest wait for the /player response (request and body)
+  var PLAYER_REQUEST_TIMEOUT_MS = 30000;
+  // Abort signal applied to the InnerTube requests while `withRequestDeadline` runs
+  var requestDeadline = null;
 
   // State
   var player = null;
@@ -264,8 +268,8 @@ var SABRPlayer = (function () {
       try {
         innertube = await Innertube.create({
           fetch: function (input, init) {
-            if (!creating) return SABRHelpers.fetchWithProxy(input, init);
-            var signal = sessionAbort.signal;
+            var signal = creating ? sessionAbort.signal : requestDeadline;
+            if (!signal) return SABRHelpers.fetchWithProxy(input, init);
             var own = (init && init.signal) || (input instanceof Request ? input.signal : null);
             if (own && typeof AbortSignal.any === 'function') signal = AbortSignal.any([own, signal]);
             return SABRHelpers.fetchWithProxy(input, Object.assign({}, init, { signal: signal }));
@@ -384,6 +388,20 @@ var SABRPlayer = (function () {
     } catch (err) {
       console.warn('[SABRPlayer]', 'Failed to re-mint WebPO token', err);
       return null;
+    }
+  }
+
+  // Runs `fn` with a deadline on the InnerTube requests it makes: after `ms`, they are
+  // aborted, including a response body still being read, and the promise rejects.
+  async function withRequestDeadline(ms, message, fn) {
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(new Error(message)); }, ms);
+    requestDeadline = controller.signal;
+    try {
+      return await fn();
+    } finally {
+      clearTimeout(timer);
+      if (requestDeadline === controller.signal) requestDeadline = null;
     }
   }
 
@@ -1622,16 +1640,20 @@ var SABRPlayer = (function () {
       var videoInfo;
       var cpn = SABRHelpers.generateRandomString(16);
       if (playerClient() !== 'WEB') {
-        var directResponse = await innertube.actions.execute('/player', {
-          videoId: videoId,
-          contentCheckOk: true,
-          racyCheckOk: true,
-          client: playerClient(),
-          playbackContext: {
-            contentPlaybackContext: {
-              signatureTimestamp: innertube.session.player && innertube.session.player.signature_timestamp
+        // Bounded: a stalled connection (e.g. between the browser and the instance)
+        // would otherwise leave the player loading forever
+        var directResponse = await withRequestDeadline(PLAYER_REQUEST_TIMEOUT_MS, 'Timed out fetching the player response', function () {
+          return innertube.actions.execute('/player', {
+            videoId: videoId,
+            contentCheckOk: true,
+            racyCheckOk: true,
+            client: playerClient(),
+            playbackContext: {
+              contentPlaybackContext: {
+                signatureTimestamp: innertube.session.player && innertube.session.player.signature_timestamp
+              }
             }
-          }
+          });
         });
         videoInfo = new window.YT.VideoInfo([directResponse], innertube.actions, cpn);
         console.info('[SABRPlayer]', 'Player response fetched with the ' + playerClient() + ' client');
