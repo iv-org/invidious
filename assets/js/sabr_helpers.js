@@ -12,7 +12,6 @@ window.SABRHelpers = (function () {
     var SABR_PROXY_PORT = window.location.port || (SABR_PROXY_PROTOCOL === 'https' ? '443' : '80');
 
     var REDIRECTOR_STORAGE_KEY = 'googlevideo_redirector';
-    var CLIENT_CONFIG_STORAGE_KEY = 'yt_client_config';
 
     // Query parameters the /proxy route reserves for itself.
     var RESERVED_PROXY_PARAMS = ['__host', '__path', '__headers'];
@@ -159,57 +158,6 @@ window.SABRHelpers = (function () {
         var currentTime = Date.now();
         var expirationTime = config.timestamp + (config.keyExpiresInSeconds * 1000);
         return currentTime < expirationTime;
-    }
-
-    /**
-     * Load cached client config from localStorage
-     * @returns {Object|null}
-     */
-    function loadCachedClientConfig() {
-        try {
-            var cachedData = localStorage.getItem(CLIENT_CONFIG_STORAGE_KEY);
-            if (!cachedData) return null;
-
-            var parsed = JSON.parse(cachedData);
-
-            if (!isConfigValid(parsed)) {
-                localStorage.removeItem(CLIENT_CONFIG_STORAGE_KEY);
-                return null;
-            }
-
-            return {
-                clientKeyData: new Uint8Array(Object.values(parsed.clientKeyData)),
-                encryptedClientKey: new Uint8Array(Object.values(parsed.encryptedClientKey)),
-                onesieUstreamerConfig: new Uint8Array(Object.values(parsed.onesieUstreamerConfig)),
-                baseUrl: parsed.baseUrl,
-                keyExpiresInSeconds: parsed.keyExpiresInSeconds,
-                timestamp: parsed.timestamp
-            };
-        } catch (error) {
-            console.error('[SABR]', 'Failed to load cached client config', error);
-            localStorage.removeItem(CLIENT_CONFIG_STORAGE_KEY);
-            return null;
-        }
-    }
-
-    /**
-     * Save client config to localStorage
-     * @param {Object} config - Client config to save
-     */
-    function saveCachedClientConfig(config) {
-        try {
-            config.timestamp = Date.now();
-            localStorage.setItem(CLIENT_CONFIG_STORAGE_KEY, JSON.stringify({
-                clientKeyData: Array.from(config.clientKeyData),
-                encryptedClientKey: Array.from(config.encryptedClientKey),
-                onesieUstreamerConfig: Array.from(config.onesieUstreamerConfig),
-                baseUrl: config.baseUrl,
-                keyExpiresInSeconds: config.keyExpiresInSeconds,
-                timestamp: config.timestamp
-            }));
-        } catch (error) {
-            console.error('[SABR]', 'Failed to save client config', error);
-        }
     }
 
     /**
@@ -384,8 +332,6 @@ window.SABRHelpers = (function () {
         encryptRequest: encryptRequest,
         decryptResponse: decryptResponse,
         isConfigValid: isConfigValid,
-        loadCachedClientConfig: loadCachedClientConfig,
-        saveCachedClientConfig: saveCachedClientConfig,
         asMap: asMap,
         headersToGenericObject: headersToGenericObject,
         makeResponse: makeResponse,
@@ -394,7 +340,6 @@ window.SABRHelpers = (function () {
         fetchWithProxy: fetchWithProxy,
         isGoogleVideoURL: isGoogleVideoURL,
         generateRandomString: generateRandomString,
-        REDIRECTOR_STORAGE_KEY: REDIRECTOR_STORAGE_KEY,
-        CLIENT_CONFIG_STORAGE_KEY: CLIENT_CONFIG_STORAGE_KEY
+        REDIRECTOR_STORAGE_KEY: REDIRECTOR_STORAGE_KEY
     };
 })();
