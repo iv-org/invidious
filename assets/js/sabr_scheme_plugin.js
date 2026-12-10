@@ -729,12 +729,22 @@
       } else if (streamIsVideo) {
         videoFormatId = formatIdFromString(formatIdString);
         var audioIdString = urlAudioFormatId;
+        // Roles of the companion picked below when there is no active variant yet
+        var fallbackAudioRoles = null;
         if (activeVariant && activeVariant.originalAudioId) {
           audioIdString = activeVariant.originalAudioId;
         } else {
           var candidates = variantTracks.filter(function (track) {
             return track.originalAudioId && track.audioRoles.indexOf('main') !== -1;
           });
+          if (candidates.length === 0) {
+            // Not a voice boost or DRC track: the request's enhancement flags come
+            // from the active variant, which doesn't exist yet, so they'd be off
+            candidates = variantTracks.filter(function (track) {
+              return track.originalAudioId && track.audioRoles.indexOf('voice-boost') === -1 &&
+                track.audioRoles.indexOf('drc') === -1;
+            });
+          }
           if (candidates.length === 0) {
             candidates = variantTracks.filter(function (track) { return !!track.originalAudioId; });
           }
@@ -743,6 +753,7 @@
               return current.audioBandwidth >= previous.audioBandwidth ? current : previous;
             });
             audioIdString = probableAudioFormat.originalAudioId;
+            fallbackAudioRoles = probableAudioFormat.audioRoles;
           }
         }
         if (audioIdString) audioFormatId = formatIdFromString(audioIdString);
@@ -772,7 +783,7 @@
       // An audio request describes its own format (the URL says if it's DRC or voice
       // boost), which may not be the active one; a video request describes the
       // active audio track, its companion.
-      var activeAudioRoles = (!streamIsAudio && activeVariant && activeVariant.audioRoles) || [];
+      var activeAudioRoles = (!streamIsAudio && ((activeVariant && activeVariant.audioRoles) || fallbackAudioRoles)) || [];
       var drcEnabled = parsed.params['drc'] !== undefined || activeAudioRoles.indexOf('drc') !== -1;
       var enableVoiceBoost = parsed.params['vb'] !== undefined || activeAudioRoles.indexOf('voice-boost') !== -1;
       var resolution = streamIsVideo ? parseInt(parsed.params['resolution'], 10) : undefined;
