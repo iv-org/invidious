@@ -1496,9 +1496,11 @@ var SABRPlayer = (function () {
         };
       }
       if (loaded && videoElement) {
-        // The volume the viewer may have changed since the load, instead of the
-        // one the page asked for (volume=)
+        // The volume and captions the viewer may have changed since the load,
+        // instead of the ones the page asked for (volume=, subtitles=)
         reloadOptions.volume = videoElement.volume;
+        var activeText = player && player.getTextTracks().find(function (t) { return t.active; });
+        reloadOptions.preferredCaptions = activeText ? [activeText.label || activeText.language] : [];
         reloadOptions.loop = videoElement.loop;
         // Shaka sets the element's rate to 0 while buffering: read the rate it
         // restores afterwards, and keep the previous speed if it has none
