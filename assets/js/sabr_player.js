@@ -1496,6 +1496,9 @@ var SABRPlayer = (function () {
         };
       }
       if (loaded && videoElement) {
+        // The volume the viewer may have changed since the load, instead of the
+        // one the page asked for (volume=)
+        reloadOptions.volume = videoElement.volume;
         reloadOptions.loop = videoElement.loop;
         // Shaka sets the element's rate to 0 while buffering: read the rate it
         // restores afterwards, and keep the previous speed if it has none
