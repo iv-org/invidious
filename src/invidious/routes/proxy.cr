@@ -35,6 +35,10 @@ module Invidious::Routes::Proxy
     "accept-ranges",
     "content-range",
     "content-encoding",
+    # For cache
+    "age",
+    "expires",
+    "last-modified",
   ]
 
   # Allowed hosts for proxying (security measure).
