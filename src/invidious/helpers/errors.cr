@@ -144,7 +144,11 @@ module Errors
     additional_fields : Hash(String, Object)? = nil,
   )
     if exception.is_a?(InfoException)
-      return error_json_helper(env, status_code, exception.message || "", additional_fields)
+      message = exception.message || ""
+      # The reason of an unavailable video is HTML-escaped for the error page
+      # (see `Parser.extract_video_info`): give API clients the plain text
+      message = HTML.unescape(message) if exception.is_a?(NotFoundException)
+      return error_json_helper(env, status_code, message, additional_fields)
     end
 
     env.response.content_type = "application/json"

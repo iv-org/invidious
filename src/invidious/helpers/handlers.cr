@@ -64,6 +64,10 @@ end
 class FilteredCompressHandler < HTTP::CompressHandler
   exclude ["/videoplayback", "/videoplayback/*", "/vi/*", "/sb/*", "/ggpht/*", "/api/v1/auth/notifications"]
   exclude ["/api/v1/auth/notifications", "/data_control"], "POST"
+  # The SABR player's /proxy streams media, which doesn't compress, and must keep
+  # the upstream Content-Length so that a truncated body can't look complete
+  exclude ["/proxy", "/proxy/*"]
+  exclude ["/proxy", "/proxy/*"], "POST"
 
   def call(context)
     return call_next context if exclude_match? context
