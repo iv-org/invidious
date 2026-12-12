@@ -34,6 +34,7 @@ module Invidious::Routes::Proxy
     "content-disposition",
     "accept-ranges",
     "content-range",
+    "content-encoding",
   ]
 
   # Allowed hosts for proxying (security measure).
@@ -170,6 +171,20 @@ module Invidious::Routes::Proxy
       end
     end
 
+    if target_path == "/videoplayback"
+      # The SABR scheme plugin reads UMP parts incrementally from the response
+      # stream, so make sure the upstream sends us raw bytes (no gzip/deflate).
+      # The upstream Content-Encoding isn't forwarded, so this can't be changed.
+      request_headers["Accept-Encoding"] = "identity"
+    else
+      # Copy Accept-Encoding header for other requests so Youtube serves us
+      # a compressed version of the files. (Like base.js, which is the player
+      # and it weights ~2.8MiB uncompressed and ~700MiB compressed)
+      if accept_encoding = env.request.headers["Accept-Encoding"]?
+        request_headers["Accept-Encoding"] = accept_encoding if VALID_HEADER_VALUE.matches?(accept_encoding)
+      end
+    end
+
     # Force a User-Agent: the one from __headers (the SABR player always sends
     # YT_DEFAULT_USER_AGENT, or a client-specific one set by youtubei.js such as
     # VISIONOS), else Invidious' own. The viewer's browser User-Agent request
@@ -202,11 +217,6 @@ module Invidious::Routes::Proxy
     if env.request.method == "POST" && target_url.path.includes?("videoplayback")
       request_headers["Content-Type"] = "application/x-protobuf"
     end
-
-    # The SABR scheme plugin reads UMP parts incrementally from the response
-    # stream, so make sure the upstream sends us raw bytes (no gzip/deflate).
-    # The upstream Content-Encoding isn't forwarded, so this can't be changed.
-    request_headers["Accept-Encoding"] = "identity"
 
     method = env.request.method
     if method != "GET" && method != "POST"
