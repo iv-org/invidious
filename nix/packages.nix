@@ -18,6 +18,9 @@ with pkgs;
 [
   # Invidious dependencies
   crystal_1_21
+  pkg-config
+  meld
+  openssl_4_1
   sqlite
   shards
   crystalline # LSP, is not that good, but still useful.
