@@ -91,13 +91,15 @@ module Errors
     return templated "error"
   end
 
-  def error_template_helper(env : HTTP::Server::Context, status_code : Int32, message : String)
+  # *message* is a translation key; *text* (HTML: escaped by the caller)
+  # replaces its `x`
+  def error_template_helper(env : HTTP::Server::Context, status_code : Int32, message : String, text : String? = nil)
     env.response.content_type = "text/html"
     env.response.status_code = status_code
 
     locale = env.get("preferences").as(Preferences).locale
 
-    error_message = I18n.translate(locale, message)
+    error_message = I18n.translate(locale, message, text)
     next_steps = error_redirect_helper(env)
 
     return templated "error"

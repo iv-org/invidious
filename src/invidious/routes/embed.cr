@@ -6,6 +6,7 @@ module Invidious::Routes::Embed
     if plid = env.params.query["list"]?.try &.gsub(/[^a-zA-Z0-9_-]/, "")
       begin
         playlist = Invidious::Playlists::Playlists.get_playlist(plid)
+        playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
         offset = env.params.query["index"]?.try &.to_i? || 0
         videos = Invidious::Playlists::Playlists.get_playlist_videos(playlist, offset: offset)
         if videos.empty?
@@ -67,6 +68,7 @@ module Invidious::Routes::Embed
       if plid
         begin
           playlist = Invidious::Playlists::Playlists.get_playlist(plid)
+          playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
           offset = env.params.query["index"]?.try &.to_i? || 0
           videos = Invidious::Playlists::Playlists.get_playlist_videos(playlist, offset: offset)
           if videos.empty?
@@ -138,6 +140,9 @@ module Invidious::Routes::Embed
     rescue ex
       return Errors.error_template(500, ex)
     end
+
+    # Restricted mode: drop recommendations of channels that aren't approved
+    Invidious::RestrictedMode.prune_video!(video, Invidious::RestrictedMode.approval(env))
 
     if preferences.annotations_subscribed &&
        subscriptions.includes?(video.ucid) &&

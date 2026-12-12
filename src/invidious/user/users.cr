@@ -24,7 +24,40 @@ module Invidious::User::Users
     return user, sid
   end
 
-  def get_subscription_feed(user, max_results = 40, page = 1)
+  # Query (and its arguments) of the subscription feed. When *ucids* is
+  # given (restricted mode), only the videos of these channels are selected,
+  # before `LIMIT`/`OFFSET`, so that pages are full and the pagination
+  # reflects the visible videos.
+  def subscription_feed_query(view_name : String, *, latest_only : Bool, unseen_only : Bool,
+                              watched : Array(String), limit : Int32, offset : Int32,
+                              ucids : Array(String)? = nil) : Tuple(String, Array(Array(String) | Int32))
+    args = [] of Array(String) | Int32
+    conditions = [] of String
+
+    if unseen_only
+      # "unseen_only" isn't really correct here, more accurate would be "unwatched_only"
+      args << watched
+      conditions << "NOT id = ANY ($#{args.size}::text[])"
+    end
+
+    if ucids
+      args << ucids
+      conditions << "ucid = ANY ($#{args.size}::text[])"
+    end
+
+    where = conditions.empty? ? "" : " WHERE #{conditions.join(" AND ")}"
+
+    if latest_only
+      # Latest video from each channel
+      return {"SELECT DISTINCT ON (ucid) * FROM #{view_name}#{where} ORDER BY ucid, published DESC", args}
+    end
+
+    args << limit << offset
+    return {"SELECT * FROM #{view_name}#{where} ORDER BY published DESC LIMIT $#{args.size - 1} OFFSET $#{args.size}", args}
+  end
+
+  # *ucids*: restricted mode, see `.subscription_feed_query`
+  def get_subscription_feed(user, max_results = 40, page = 1, ucids : Array(String)? = nil)
     limit = max_results.clamp(0, MAX_ITEMS_PER_PAGE)
     offset = (page - 1) * limit
 
@@ -34,6 +67,7 @@ module Invidious::User::Users
     if user.preferences.notifications_only && !notifications.empty?
       # Only show notifications
       notifications = Invidious::Database::ChannelVideos.select(notifications)
+      notifications = notifications.select { |v| ucids.includes?(v.ucid) } if ucids
       videos = [] of ChannelVideo
 
       notifications.sort_by!(&.published).reverse!
@@ -49,30 +83,12 @@ module Invidious::User::Users
         notifications.sort_by!(&.author).reverse!
       end
     else
-      if user.preferences.latest_only
-        if user.preferences.unseen_only
-          # Show latest video from a channel that a user hasn't watched
-          # "unseen_only" isn't really correct here, more accurate would be "unwatched_only"
+      request, args = subscription_feed_query(view_name,
+        latest_only: user.preferences.latest_only, unseen_only: user.preferences.unseen_only,
+        watched: user.watched, limit: limit, offset: offset, ucids: ucids)
+      videos = PG_DB.query_all(request, args: args, as: ChannelVideo)
 
-          videos = PG_DB.query_all("SELECT DISTINCT ON (ucid) * FROM #{view_name} WHERE NOT id = ANY ($1::text[]) ORDER BY ucid, published DESC", user.watched, as: ChannelVideo)
-        else
-          # Show latest video from each channel
-
-          videos = PG_DB.query_all("SELECT DISTINCT ON (ucid) * FROM #{view_name} ORDER BY ucid, published DESC", as: ChannelVideo)
-        end
-
-        videos.sort_by!(&.published).reverse!
-      else
-        if user.preferences.unseen_only
-          # Only show unwatched
-
-          videos = PG_DB.query_all("SELECT * FROM #{view_name} WHERE NOT id = ANY ($1::text[]) ORDER BY published DESC LIMIT $2 OFFSET $3", user.watched, limit, offset, as: ChannelVideo)
-        else
-          # Sort subscriptions as normal
-
-          videos = PG_DB.query_all("SELECT * FROM #{view_name} ORDER BY published DESC LIMIT $1 OFFSET $2", limit, offset, as: ChannelVideo)
-        end
-      end
+      videos.sort_by!(&.published).reverse! if user.preferences.latest_only
 
       case user.preferences.sort
       when "published - reverse"

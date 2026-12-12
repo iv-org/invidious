@@ -19,8 +19,8 @@ module Invidious::JSONify::APIv1
         self.storyboards(json, video.id, video.storyboards)
       end
 
-      json.field "description", video.description
-      json.field "descriptionHtml", video.description_html
+      json.field "description", Invidious::Descriptions.filter(video.description)
+      json.field "descriptionHtml", Invidious::Descriptions.filter(video.description_html)
       json.field "published", video.published.to_unix
       json.field "publishedText", I18n.translate(locale, "`x` ago", recode_date(video.published, locale))
       json.field "keywords", video.keywords

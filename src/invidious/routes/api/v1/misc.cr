@@ -57,6 +57,8 @@ module Invidious::Routes::API::V1::Misc
       return Errors.error_json(404, "Playlist does not exist.")
     end
 
+    playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
+
     user = env.get?("user").try &.as(User)
     if !playlist || playlist.privacy.private? && playlist.author != user.try &.email
       return Errors.error_json(404, "Playlist does not exist.")

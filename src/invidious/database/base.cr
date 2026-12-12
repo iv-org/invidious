@@ -19,6 +19,10 @@ module Invidious::Database
     Invidious::Database.check_table("session_ids", SessionId)
     Invidious::Database.check_table("users", User)
     Invidious::Database.check_table("videos", Video)
+    # No struct: only created when missing (see Descriptions::Store and
+    # WatchHistory::Store)
+    Invidious::Database.check_table("descriptions_setting")
+    Invidious::Database.check_table("watch_history_setting")
 
     if cfg.cache_annotations
       Invidious::Database.check_table("annotations", Annotation)
@@ -41,6 +45,13 @@ module Invidious::Database
     end
   end
 
+  private def table_exists?(table_name) : Bool
+    PG_DB.exec("SELECT * FROM #{table_name} LIMIT 0")
+    return true
+  rescue
+    return false
+  end
+
   def check_table(table_name, struct_type = nil)
     # Create table if it doesn't exist
     begin
@@ -48,8 +59,17 @@ module Invidious::Database
     rescue
       LOGGER.info("check_table: check_table: CREATE TABLE #{table_name}")
 
-      PG_DB.using_connection do |conn|
-        conn.as(PG::Connection).exec_all(File.read("config/sql/#{table_name}.sql"))
+      begin
+        PG_DB.using_connection do |conn|
+          conn.as(PG::Connection).exec_all(File.read("config/sql/#{table_name}.sql"))
+        end
+      rescue ex
+        # Another process starting at the same time can create the table
+        # while this one creates it too: `CREATE TABLE IF NOT EXISTS` then
+        # fails (unique violation on pg_type) once the other one commits.
+        # Carry on when the table is there now, raise otherwise.
+        raise ex if !table_exists?(table_name)
+        LOGGER.info("check_table: #{table_name} created by another process (#{ex.class})")
       end
     end
 

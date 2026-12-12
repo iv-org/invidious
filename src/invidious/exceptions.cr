@@ -6,6 +6,27 @@
 class InfoException < Exception
 end
 
+# An import that stopped part way: a playlist being imported was deleted
+# before all of its videos were added. That playlist is gone, with the
+# videos already imported into it (deleted with it); the other data the
+# import had already written is kept, the rest of the import isn't done.
+class ImportInterruptedException < InfoException
+  # The title of the deleted playlist (as imported: not HTML-safe)
+  getter playlist_title : String
+
+  # The message, plain text (for the API)
+  def initialize(@playlist_title : String)
+    super(
+      "The playlist \"#{@playlist_title}\" was deleted while it was being imported: " \
+      "that playlist and the videos already imported into it are gone. " \
+      "The import was interrupted: the other data it had already imported is kept, the rest was not imported."
+    )
+  end
+
+  # The translation key of the HTML page, with the title as `x`
+  TRANSLATION_KEY = "preferences_import_interrupted"
+end
+
 # Exception used to hold the bogus UCID during a channel search.
 class ChannelSearchException < InfoException
   getter channel : String

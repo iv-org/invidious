@@ -128,8 +128,8 @@ struct Playlist
         end
       end
 
-      json.field "description", self.description
-      json.field "descriptionHtml", self.description_html
+      json.field "description", Invidious::Descriptions.filter(self.description)
+      json.field "descriptionHtml", Invidious::Descriptions.filter(self.description_html)
       json.field "videoCount", self.video_count
 
       json.field "viewCount", self.views
@@ -182,6 +182,33 @@ struct InvidiousPlaylist
   @[DB::Field(ignore: true)]
   property thumbnail_id : String?
 
+  # Restricted mode: when set, only videos from these channels are listed
+  @[DB::Field(ignore: true)]
+  property approved_channels : Array(String)? = nil
+
+  # Restricted mode: the `index` values of the listed videos, in playlist
+  # order (see `#restrict_to`)
+  @[DB::Field(ignore: true)]
+  property approved_index : Array(Int64)? = nil
+
+  # Restricted mode: only list the videos of *channels*. *rows* are the
+  # `index` values of their rows, in playlist order (the ordering of
+  # `Database::PlaylistVideos.select` with the same channels). Offsets,
+  # emitted indices and the video count are all in that filtered ordering.
+  def restrict_to(channels : Array(String), rows : Array(Int64))
+    @approved_channels = channels
+    @approved_index = rows
+    @video_count = rows.size
+    # The thumbnail may have been picked among all the rows
+    @thumbnail_id = nil
+  end
+
+  # Offset, in the listing, of the video whose `index` value is *index*
+  def listing_offset(index : Int64?) : Int32?
+    return if index.nil?
+    return (@approved_index || self.index).index(index)
+  end
+
   module PlaylistPrivacyConverter
     def self.from_rs(rs)
       return PlaylistPrivacy.parse(String.new(rs.read(Slice(UInt8))))
@@ -211,7 +238,7 @@ struct InvidiousPlaylist
         json.array do
           if (!offset || offset == 0) && !video_id.nil?
             index = Invidious::Database::PlaylistVideos.select_index(self.id, video_id)
-            offset = self.index.index(index) || 0
+            offset = self.listing_offset(index) || 0
           end
 
           videos = Invidious::Playlists::Playlists.get_playlist_videos(self, offset: offset, video_id: video_id)
@@ -230,8 +257,26 @@ struct InvidiousPlaylist
   end
 
   def thumbnail
+    thumbnail do |channels|
+      if channels
+        Invidious::Database::PlaylistVideos.select_one_id(self.id, self.index, channels)
+      else
+        Invidious::Database::PlaylistVideos.select_one_id(self.id, self.index)
+      end
+    end
+  end
+
+  # :ditto:
+  #
+  # The block returns the ID of the first video of the playlist, only
+  # among the videos of the given channels when they aren't `nil`
+  # (restricted mode, see `#restrict_to`).
+  def thumbnail(& : Array(String)? -> String?)
     # TODO: Get playlist thumbnail from playlist data rather than first video
-    @thumbnail_id ||= Invidious::Database::PlaylistVideos.select_one_id(self.id, self.index) || "-----------"
+    @thumbnail_id ||= begin
+      # Restricted mode: no lookup when no video is approved
+      (yield @approved_channels unless @approved_index.try &.empty?) || "-----------"
+    end
     "/vi/#{@thumbnail_id}/mqdefault.jpg"
   end
 
@@ -254,6 +299,25 @@ end
 
 module Invidious::Playlists::Playlists
   extend self
+
+  enum AddVideoCheck
+    Ok
+    # The video is already in the playlist: adding it again is a no-op
+    Duplicate
+    # The playlist has `CONFIG.playlist_length_limit` videos
+    Full
+  end
+
+  # Checks whether a video can be added to a playlist of *size* videos,
+  # once the requester is known to own the playlist. The block tells
+  # whether the video is already in the playlist: that is checked first, so
+  # that adding a video that is already there is reported as a duplicate
+  # even when the playlist is full.
+  def add_video_check(size : Int, limit : Int, & : -> Bool) : AddVideoCheck
+    return AddVideoCheck::Duplicate if yield
+    return AddVideoCheck::Full if size >= limit
+    return AddVideoCheck::Ok
+  end
 
   def create_playlist(title, privacy, user)
     plid = "IVPL#{Random::Secure.urlsafe_base64(24)[0, 31]}"
@@ -348,36 +412,23 @@ module Invidious::Playlists::Playlists
     initial_data = YoutubeAPI.browse("VL" + plid, params: "")
 
     playlist_sidebar_renderer = initial_data.dig?("sidebar", "playlistSidebarRenderer", "items")
-    raise InfoException.new("Could not extract playlistSidebarRenderer.") if !playlist_sidebar_renderer
+    header_renderer = initial_data.dig?("header", "playlistHeaderRenderer")
 
-    playlist_info = playlist_sidebar_renderer.dig?(0, "playlistSidebarPrimaryInfoRenderer")
-    raise InfoException.new("Could not extract playlist info") if !playlist_info
-
-    title = playlist_info.dig?("title", "runs", 0, "text").try &.as_s || ""
-
-    desc_item = playlist_info["description"]?
-
-    description_txt = desc_item.try &.["runs"]?.try &.as_a
-      .map(&.["text"].as_s).join("") || desc_item.try &.["simpleText"]?.try &.as_s || ""
-
-    description_html = desc_item.try &.["runs"]?.try &.as_a
-      .try { |run| content_to_comment_html(run).try &.to_s } || "<p></p>"
-
-    thumbnail = playlist_info.dig?(
-      "thumbnailRenderer", "playlistVideoThumbnailRenderer",
-      "thumbnail", "thumbnails", 0, "url"
-    ).try &.as_s || playlist_info.dig?(
-      "thumbnailRenderer", "playlistCustomThumbnailRenderer",
-      "thumbnail", "thumbnails", 0, "url"
-    ).try &.as_s
+    if playlist_sidebar_renderer.nil? && header_renderer.nil?
+      raise InfoException.new("Could not extract playlist data.")
+    end
 
     views = 0_i64
     updated = Time.utc
     video_count = 0
 
-    subtitle = extract_text(initial_data.dig?("header", "playlistHeaderRenderer", "subtitle"))
+    subtitle = extract_text(header_renderer.try &.["subtitle"]?)
 
-    playlist_info["stats"]?.try &.as_a.each do |stat|
+    # Stats use the same format in both the sidebar and the header renderers
+    stats_source = playlist_sidebar_renderer.try(&.dig?(0, "playlistSidebarPrimaryInfoRenderer", "stats")) ||
+                   header_renderer.try(&.["stats"]?)
+
+    stats_source.try &.as_a.each do |stat|
       text = stat["runs"]?.try &.as_a.map(&.["text"].as_s).join("") || stat["simpleText"]?.try &.as_s
       next if !text
 
@@ -392,20 +443,63 @@ module Invidious::Playlists::Playlists
       end
     end
 
-    if playlist_sidebar_renderer.size < 2
-      author = ""
-      author_thumbnail = ""
-      ucid = ""
+    if playlist_sidebar_renderer
+      playlist_info = playlist_sidebar_renderer.dig?(0, "playlistSidebarPrimaryInfoRenderer")
+      raise InfoException.new("Could not extract playlist info") if !playlist_info
+
+      title = playlist_info.dig?("title", "runs", 0, "text").try &.as_s || ""
+
+      desc_item = playlist_info["description"]?
+
+      description_txt = desc_item.try &.["runs"]?.try &.as_a
+        .map(&.["text"].as_s).join("") || desc_item.try &.["simpleText"]?.try &.as_s || ""
+
+      description_html = desc_item.try &.["runs"]?.try &.as_a
+        .try { |run| content_to_comment_html(run).try &.to_s } || "<p></p>"
+
+      thumbnail = playlist_info.dig?(
+        "thumbnailRenderer", "playlistVideoThumbnailRenderer",
+        "thumbnail", "thumbnails", 0, "url"
+      ).try &.as_s || playlist_info.dig?(
+        "thumbnailRenderer", "playlistCustomThumbnailRenderer",
+        "thumbnail", "thumbnails", 0, "url"
+      ).try &.as_s
+
+      if playlist_sidebar_renderer.size < 2
+        author = ""
+        author_thumbnail = ""
+        ucid = ""
+      else
+        author_info = playlist_sidebar_renderer[1].dig?(
+          "playlistSidebarSecondaryInfoRenderer", "videoOwner", "videoOwnerRenderer"
+        )
+
+        raise InfoException.new("Could not extract author info") if !author_info
+
+        author = author_info.dig?("title", "runs", 0, "text").try &.as_s || ""
+        author_thumbnail = author_info.dig?("thumbnail", "thumbnails", 0, "url").try &.as_s || ""
+        ucid = author_info.dig?("title", "runs", 0, "navigationEndpoint", "browseEndpoint", "browseId").try &.as_s || ""
+      end
     else
-      author_info = playlist_sidebar_renderer[1].dig?(
-        "playlistSidebarSecondaryInfoRenderer", "videoOwner", "videoOwnerRenderer"
-      )
+      # The sidebar is absent: fall back to playlistHeaderRenderer
+      hr = header_renderer.not_nil!
 
-      raise InfoException.new("Could not extract author info") if !author_info
+      title = extract_text(hr["title"]?) || ""
 
-      author = author_info.dig?("title", "runs", 0, "text").try &.as_s || ""
-      author_thumbnail = author_info.dig?("thumbnail", "thumbnails", 0, "url").try &.as_s || ""
-      ucid = author_info.dig?("title", "runs", 0, "navigationEndpoint", "browseEndpoint", "browseId").try &.as_s || ""
+      desc_item = hr["descriptionText"]? || hr["description"]?
+      description_txt = desc_item.try &.["runs"]?.try &.as_a
+        .map(&.["text"].as_s).join("") || desc_item.try &.["simpleText"]?.try &.as_s || ""
+      description_html = desc_item.try &.["runs"]?.try &.as_a
+        .try { |run| content_to_comment_html(run).try &.to_s } || "<p></p>"
+
+      thumbnail = hr.dig?("thumbnail", "thumbnails", 0, "url").try &.as_s
+
+      owner_run = hr.dig?("ownerText", "runs", 0)
+      author = owner_run.try &.["text"]?.try &.as_s || ""
+      ucid = owner_run.try &.dig?("navigationEndpoint", "browseEndpoint", "browseId").try &.as_s || ""
+      author_thumbnail = hr.dig?("channelAvatar", "decoratedAvatarViewModel", "avatar",
+        "avatarViewModel", "image", "sources", 0, "url").try &.as_s ||
+                         hr.dig?("avatar", "thumbnails", 0, "url").try &.as_s || ""
     end
 
     return Playlist.new({
@@ -432,7 +526,7 @@ module Invidious::Playlists::Playlists
     end
 
     if playlist.is_a? InvidiousPlaylist
-      Invidious::Database::PlaylistVideos.select(playlist.id, playlist.index, offset, limit: 100)
+      Invidious::Database::PlaylistVideos.select(playlist.id, playlist.index, offset, limit: 100, ucids: playlist.approved_channels)
     else
       if video_id
         initial_data = YoutubeAPI.next({

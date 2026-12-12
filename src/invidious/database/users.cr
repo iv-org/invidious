@@ -39,14 +39,28 @@ module Invidious::Database::Users
   #  Update (history)
   # -------------------
 
-  def update_watch_history(user : User)
-    request = <<-SQL
-      UPDATE users
-      SET watched = $1
-      WHERE email = $2
-      SQL
-
-    PG_DB.exec(request, user.watched, user.email)
+  # Adds the *videos* (imported) to the watch history of *user*, as it is
+  # in the database when it is written (row lock), never from the copy of
+  # the request: nothing recorded in the meantime is dropped and no video is
+  # removed (see `Invidious::WatchHistory`). A video already there is kept
+  # once: at its first position, or at its last one with *move_to_end* (the
+  # order of each import). Returns the history written.
+  def add_to_watch_history(user : User, videos : Array(String), *, move_to_end : Bool = false) : Array(String)
+    merged = [] of String
+    PG_DB.transaction do |transaction|
+      conn = transaction.connection
+      current = conn.query_one?(<<-SQL, user.email, as: Array(String))
+        SELECT coalesce(watched, '{}') FROM users WHERE email = $1 FOR UPDATE
+        SQL
+      if current
+        merged = current + videos
+        merged = move_to_end ? merged.reverse.uniq!.reverse! : merged.uniq
+        # Only adds: every video of the history is still there
+        raise "watch history import would remove videos" if !(current - merged).empty?
+        conn.exec("UPDATE users SET watched = $1 WHERE email = $2", merged, user.email)
+      end
+    end
+    return merged
   end
 
   def mark_watched(user : User, vid : String)
@@ -224,5 +238,20 @@ module Invidious::Database::Users
       SQL
 
     return PG_DB.query_one(request, user.email, as: Array(String))
+  end
+
+  # Union of the subscriptions of the given accounts (used by the
+  # restricted mode to compute the channels approved by administrators).
+  # *emails* must be lowercase: emails are matched case-insensitively.
+  def select_subscriptions_union(emails : Array(String)) : Array(String)
+    return [] of String if emails.empty?
+
+    request = <<-SQL
+      SELECT DISTINCT UNNEST(subscriptions)
+      FROM users
+      WHERE lower(email) = ANY($1)
+      SQL
+
+    return PG_DB.query_all(request, emails, as: String)
   end
 end

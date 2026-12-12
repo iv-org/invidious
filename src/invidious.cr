@@ -201,8 +201,29 @@ if (CONFIG.use_pubsub_feeds.is_a?(Bool) && CONFIG.use_pubsub_feeds.as(Bool)) || 
   Invidious::Jobs.register Invidious::Jobs::SubscribeToFeedsJob.new(PG_DB, HMAC_KEY)
 end
 
-if CONFIG.popular_enabled
+if CONFIG.page_enabled?("popular")
   Invidious::Jobs.register Invidious::Jobs::PullPopularVideosJob.new(PG_DB)
+end
+
+if Invidious::RestrictedMode.active?
+  sources = ["#{CONFIG.restricted_mode.allowed_channels.size} channel(s) in restricted_mode.allowed_channels"]
+  if Invidious::RestrictedMode.use_admin_subscriptions?
+    sources << "the subscriptions of the #{CONFIG.admins.size} account(s) listed in admins"
+  end
+  puts "Restricted mode: enabled. Users that are not listed in admins can only browse, " \
+       "search and watch the approved channels: #{sources.join(" and ")}."
+  if CONFIG.restricted_mode.allowed_channels.empty? &&
+     (!Invidious::RestrictedMode.use_admin_subscriptions? || CONFIG.admins.empty?)
+    puts "Restricted mode: WARNING: no channel can be approved, nothing can be watched."
+  end
+  if (added = Invidious::RestrictedMode.register_allowed_channels) > 0
+    puts "Restricted mode: #{added} channel(s) of restricted_mode.allowed_channels added to the channel refresh."
+  end
+  if CONFIG.channel_threads <= 0
+    puts "Restricted mode: WARNING: channel_threads is 0, the videos of the approved channels " \
+         "are not fetched and the local search can't find new videos."
+  end
+  STDOUT.flush
 end
 
 NOTIFICATION_CHANNEL = ::Channel(VideoNotification).new(32)
@@ -223,6 +244,12 @@ end
 
 before_all do |env|
   Invidious::Routes::BeforeAll.handle(env)
+
+  # If before_all flagged a halt (e.g. disabled page), stop the route handler.
+  if halted_status = env.get?("halted_status")
+    body = env.get?("halted_body").try(&.as(String)) || ""
+    halt env, status_code: halted_status.as(Int32), response: body
+  end
 end
 
 Invidious::Routing.register_all
@@ -238,6 +265,9 @@ end
 # Init Kemal
 
 Kemal.config.powered_by_header = false
+# First: the request is available to the description serializers during
+# the whole request (filters and route handlers)
+add_handler Invidious::Descriptions::RequestHandler.new
 add_handler FilteredCompressHandler.new
 add_handler APIHandler.new
 add_handler DisableAbusableAPIHandler.new
@@ -258,6 +288,8 @@ add_handler DenyFrame.new
 add_context_storage_type(Array(String))
 add_context_storage_type(Preferences)
 add_context_storage_type(Invidious::User)
+add_context_storage_type(Invidious::RestrictedMode::Approval)
+add_context_storage_type(Invidious::RestrictedMode::ClipSource)
 
 Kemal.config.logger = LOGGER
 Kemal.config.app_name = "Invidious"

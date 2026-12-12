@@ -28,6 +28,22 @@ module Invidious::Database::Channels
     PG_DB.exec(request, args: channel_array)
   end
 
+  # Adds the given channels when they are missing, never updated (so that
+  # RefreshChannelsJob, which refreshes the oldest first, fetches them).
+  # Returns the number of channels added.
+  def insert_missing(ids : Array(String)) : Int64
+    return 0_i64 if ids.empty?
+
+    request = <<-SQL
+      INSERT INTO channels (id, author, updated, deleted, subscribed)
+      SELECT DISTINCT id, '', 'epoch'::timestamptz, false, NULL::timestamptz
+      FROM unnest($1::text[]) AS id
+      ON CONFLICT (id) DO NOTHING
+      SQL
+
+    return PG_DB.exec(request, ids).rows_affected
+  end
+
   # -------------------
   #  Update
   # -------------------
@@ -131,6 +147,16 @@ module Invidious::Database::ChannelVideos
       SQL
 
     return PG_DB.query_all(request, ids, as: ChannelVideo)
+  end
+
+  def select_ucid(id : String) : String?
+    request = <<-SQL
+      SELECT ucid FROM channel_videos
+      WHERE id = $1
+      LIMIT 1
+      SQL
+
+    return PG_DB.query_one?(request, id, as: String)
   end
 
   def select_notfications(ucid : String, since : Time) : Array(ChannelVideo)

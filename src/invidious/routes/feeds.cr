@@ -28,13 +28,20 @@ module Invidious::Routes::Feeds
       item
     end
 
+    # Restricted mode: the cards (thumbnail, video count) only reflect the
+    # videos of approved channels
+    if approval = Invidious::RestrictedMode.approval(env)
+      items_created.map! { |item| Invidious::RestrictedMode.restrict_playlist(item, approval) }
+      items_saved.map! { |item| Invidious::RestrictedMode.restrict_playlist(item, approval) }
+    end
+
     templated "feeds/playlists"
   end
 
   def self.popular(env)
     locale = env.get("preferences").as(Preferences).locale
 
-    if CONFIG.popular_enabled
+    if CONFIG.page_enabled?("popular")
       templated "feeds/popular"
     else
       message = I18n.translate(locale, "The Popular feed has been disabled by the administrator.")
@@ -91,7 +98,16 @@ module Invidious::Routes::Feeds
     page = env.params.query["page"]?.try &.to_i?
     page ||= 1
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    # Restricted mode: only show the channels approved by an administrator,
+    # selected before the pagination (see `Users.subscription_feed_query`)
+    approval = Invidious::RestrictedMode.approval(env)
+    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page,
+      approval.try &.channels.to_a)
+
+    if approval
+      videos = Invidious::RestrictedMode.filter_ucid(videos, approval)
+      notifications = Invidious::RestrictedMode.filter_ucid(notifications, approval)
+    end
 
     if CONFIG.enable_user_notifications
       # "updated" here is used for delivering new notifications, so if
@@ -250,7 +266,16 @@ module Invidious::Routes::Feeds
 
     params = HTTP::Params.parse(env.params.query["params"]? || "")
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    # Restricted mode: only show the channels approved by an administrator,
+    # selected before the pagination (see `Users.subscription_feed_query`)
+    approval = Invidious::RestrictedMode.approval(env, user)
+    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page,
+      approval.try &.channels.to_a)
+
+    if approval
+      videos = Invidious::RestrictedMode.filter_ucid(videos, approval)
+      notifications = Invidious::RestrictedMode.filter_ucid(notifications, approval)
+    end
 
     XML.build(indent: "  ", encoding: "UTF-8") do |xml|
       xml.element("feed", "xmlns:yt": "http://www.youtube.com/xml/schemas/2015",
@@ -281,6 +306,7 @@ module Invidious::Routes::Feeds
 
     if plid.starts_with? "IV"
       if playlist = Invidious::Database::Playlists.select(id: plid)
+        playlist = Invidious::RestrictedMode.restrict_playlist(playlist, Invidious::RestrictedMode.approval(env))
         videos = Invidious::Playlists::Playlists.get_playlist_videos(playlist, offset: 0)
 
         user = env.get?("user").try &.as(User)
@@ -320,6 +346,7 @@ module Invidious::Routes::Feeds
     return Errors.error_atom(404, NotFoundException.new("Playlist does not exist.")) if response.status_code == 404
 
     document = XML.parse(response.body)
+    Invidious::Descriptions.filter_feed!(document)
     document.xpath_nodes(%q(//*[@href]|//*[@url])).each do |node|
       node.attributes.each do |attribute|
         case attribute.name

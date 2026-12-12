@@ -1,11 +1,36 @@
 {% skip_file if flag?(:api_only) %}
 
 module Invidious::Routes::PreferencesRoute
+  # Called just before the account's preferences are saved by `update`
+  # (specs: a failure at that point)
+  # :nodoc:
+  class_property before_personal_save : Proc(Nil)? = nil
+
   def self.show(env)
     preferences = env.get("preferences").as(Preferences)
     locale = preferences.locale
 
     referer = get_referer(env)
+
+    # The administrator section carries a CSRF token of the session and the
+    # instance settings: not for caches
+    if (sid = env.get?("sid").try &.as(String)) && Invidious::RestrictedMode.admin?(env.get?("user").try &.as(Invidious::User))
+      # The administrator settings form: its CSRF token and the values it is
+      # rendered with (only the settings changed from them are saved)
+      admin_settings_csrf_token = Invidious::AdminSettings.csrf_token(sid)
+      # One snapshot of the configuration for both the baseline and the
+      # controls: a save applied while the page is rendered can't make
+      # them differ (an unchanged control would then revert it)
+      admin_settings_values = Invidious::AdminSettings::Values.of(CONFIG)
+      admin_settings_baseline = Invidious::AdminSettings.baseline(admin_settings_values)
+      # The same for the settings stored in the database
+      # (`descriptions_enabled`, `allow_clear_watch_history`), read once:
+      # their checkboxes and their baseline, signed for the session
+      admin_policies = Invidious::AdminPolicies.snapshot
+      admin_policies_baseline = Invidious::AdminPolicies.baseline(admin_policies)
+      admin_policies_signature = Invidious::AdminPolicies.signature(admin_policies_baseline, sid)
+      Invidious::Descriptions.mark_private(env)
+    end
 
     templated "user/preferences"
   end
@@ -191,44 +216,100 @@ module Invidious::Routes::PreferencesRoute
 
     if user = env.get? "user"
       user = user.as(User)
-      user.preferences = preferences
-      Invidious::Database::Users.update_preferences(user)
 
-      if CONFIG.admins.includes? user.email
-        CONFIG.default_user_preferences.default_home = env.params.body["admin_default_home"]?.try &.as(String) || CONFIG.default_user_preferences.default_home
-
-        admin_feed_menu = [] of String
-        4.times do |index|
-          option = env.params.body["admin_feed_menu[#{index}]"]?.try &.as(String) || ""
-          if !option.empty?
-            admin_feed_menu << option
-          end
+      # The instance settings of the administrator section (`admins` is
+      # matched without regard to case, as everywhere else), with a CSRF
+      # token of the session. Other accounts can't change them: their form
+      # has no administrator section and these fields are ignored.
+      #
+      # Only the settings changed from the values the form was rendered
+      # with are saved (a stale form doesn't revert another administrator's
+      # change): those of the configuration file (`Invidious::AdminSettings`)
+      # and the two stored in the database (`Invidious::AdminPolicies`).
+      # Everything is checked first; then the database settings are written
+      # (one transaction), then the configuration file, then the account's
+      # preferences. The file and the database can't be written atomically:
+      # when a later step fails, the page says what was saved and what wasn't
+      # (nothing is undone, nothing is retried).
+      # Whether administrator settings changed by this form were applied
+      admin_applied = false
+      if Invidious::RestrictedMode.admin?(user)
+        sid = env.get?("sid").try(&.as(String))
+        begin
+          raise "no session" if sid.nil?
+          Invidious::Helpers::Tokens.validate_request(
+            env.params.body[Invidious::AdminSettings::CSRF_FIELD]?, sid, env.request, HMAC_KEY)
+        rescue
+          return Errors.error_template(403, "preferences_admin_settings_invalid_token")
         end
-        CONFIG.default_user_preferences.feed_menu = admin_feed_menu
 
-        popular_enabled = env.params.body["popular_enabled"]?.try &.as(String)
-        popular_enabled ||= "off"
-        CONFIG.popular_enabled = popular_enabled == "on"
+        admin_settings = Invidious::AdminSettings::Values.from_form(env.params.body, CONFIG)
+        begin
+          changed = Invidious::AdminSettings.changes(admin_settings, env.params.body)
+          policies = Invidious::AdminPolicies.changes(env.params.body, sid)
+          Invidious::AdminPolicies.preflight(policies)
+          Invidious::AdminSettings.preflight(changed)
+        rescue ex : Invidious::AdminPolicies::InvalidBaseline
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(403, "preferences_admin_settings_invalid_token")
+        rescue ex : Invidious::AdminSettings::StaleForm | Invidious::AdminPolicies::StaleForm
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(409, "preferences_admin_settings_invalid_token")
+        rescue ex : Invidious::AdminPolicies::Conflict
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(409, "preferences_admin_policies_conflict")
+        rescue ex : Invidious::AdminPolicies::ReadOnly
+          return Errors.error_template(409, ex.reason)
+        rescue ex : Invidious::AdminPolicies::Unavailable
+          return Errors.error_template(503, ex.notice)
+        rescue ex : Invidious::AdminPolicies::Error
+          LOGGER.error("preferences: administrator settings not saved, descriptions_enabled/allow_clear_watch_history: #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_policies_save_failed")
+        rescue ex : Invidious::AdminSettings::Error
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_settings_save_failed")
+        end
 
-        captcha_enabled = env.params.body["captcha_enabled"]?.try &.as(String)
-        captcha_enabled ||= "off"
-        CONFIG.captcha_enabled = captcha_enabled == "on"
+        begin
+          Invidious::AdminPolicies.commit(policies)
+        rescue ex : Invidious::AdminPolicies::Conflict
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          return Errors.error_template(409, "preferences_admin_policies_conflict")
+        rescue ex : Invidious::AdminPolicies::ReadOnly
+          return Errors.error_template(409, ex.reason)
+        rescue ex : Invidious::AdminPolicies::Unavailable
+          return Errors.error_template(503, ex.notice)
+        rescue ex : Invidious::AdminPolicies::OutcomeUnknown
+          LOGGER.error("preferences: descriptions_enabled/allow_clear_watch_history, #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_policies_save_unknown")
+        rescue ex : Invidious::AdminPolicies::Error
+          # Known not written (the transaction didn't commit)
+          LOGGER.error("preferences: administrator settings not saved, descriptions_enabled/allow_clear_watch_history: #{ex.message}")
+          return Errors.error_template(500, "preferences_admin_policies_save_failed")
+        end
 
-        login_enabled = env.params.body["login_enabled"]?.try &.as(String)
-        login_enabled ||= "off"
-        CONFIG.login_enabled = login_enabled == "on"
+        begin
+          Invidious::AdminSettings.save(admin_settings, changed: changed)
+        rescue ex : Invidious::AdminSettings::Error
+          LOGGER.error("preferences: administrator settings not saved, #{ex.message}")
+          # The database settings of the form were saved: say so
+          return Errors.error_template(500, policies.empty? ? "preferences_admin_settings_save_failed" : "preferences_admin_settings_save_partial")
+        end
+        admin_applied = !policies.empty? || !changed.empty?
+      end
 
-        registration_enabled = env.params.body["registration_enabled"]?.try &.as(String)
-        registration_enabled ||= "off"
-        CONFIG.registration_enabled = registration_enabled == "on"
-
-        statistics_enabled = env.params.body["statistics_enabled"]?.try &.as(String)
-        statistics_enabled ||= "off"
-        CONFIG.statistics_enabled = statistics_enabled == "on"
-
-        CONFIG.modified_source_code_url = env.params.body["modified_source_code_url"]?.presence
-
-        File.write("config/config.yml", CONFIG.to_yaml)
+      user.preferences = preferences
+      begin
+        @@before_personal_save.try &.call
+        Invidious::Database::Users.update_preferences(user)
+      rescue ex
+        # Without an administrator setting changed by this form, the error
+        # page as before. Otherwise those settings are in place (nothing is
+        # undone): say so, the account's preferences may or may not have
+        # been saved.
+        raise ex if !admin_applied
+        LOGGER.error("preferences: the account's preferences may not have been saved after the administrator settings (#{ex.class})")
+        return Errors.error_template(500, "preferences_admin_settings_personal_unknown")
       end
     else
       host = env.get("header_x-forwarded-host")
@@ -367,5 +448,15 @@ module Invidious::Routes::PreferencesRoute
     end
 
     env.redirect referer
+  rescue ex : ImportInterruptedException
+    # A partial import: report it instead of redirecting as if the import
+    # was complete
+    haltf(env, status_code: 409, response: import_interrupted(env, ex))
+  end
+
+  # The page of an interrupted import (409). The playlist title comes from
+  # the upload (file name, file contents): shown as text, never as markup.
+  def self.import_interrupted(env, ex : ImportInterruptedException) : String
+    Errors.error_template(409, ImportInterruptedException::TRANSLATION_KEY, HTML.escape(ex.playlist_title))
   end
 end

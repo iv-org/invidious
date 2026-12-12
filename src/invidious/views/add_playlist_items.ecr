@@ -10,12 +10,16 @@
             <form class="pure-form pure-form-aligned" action="/add_playlist_items" method="get">
                 <legend><a href="/playlist?list=<%= playlist.id %>"><%= I18n.translate(locale, "Editing playlist `x`", %|"#{HTML.escape(playlist.title)}"|) %></a></legend>
 
+                <% if search_available %>
                 <fieldset>
                     <input class="pure-input-1" type="search" name="q"
                       <% if query %>value="<%= HTML.escape(query.text) %>"<% end %>
                       placeholder="<%= I18n.translate(locale, "Search for videos") %>">
                     <input type="hidden" name="list" value="<%= plid %>">
                 </fieldset>
+                <% else %>
+                <p id="add-playlist-items-search-unavailable"><%= I18n.translate(locale, "add_playlist_items_search_unavailable") %></p>
+                <% end %>
             </form>
         </div>
     </div>
