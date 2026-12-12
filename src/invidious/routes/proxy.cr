@@ -6,6 +6,8 @@
 # websites can't read the responses of this route.
 
 module Invidious::Routes::Proxy
+  extend self
+
   # Request headers that the client may forward upstream through `__headers`.
   # These are the headers set by youtubei.js, googlevideo, bgutils-js and the
   # SABR player. Anything else (Cookie, Host, Connection, X-Forwarded-*,
@@ -65,28 +67,28 @@ module Invidious::Routes::Proxy
   # Upstream redirects followed for one request
   MAX_REDIRECTS = 3
 
-  def self.host_allowed?(host : String) : Bool
+  def host_allowed?(host : String) : Bool
     ALLOWED_HOST_PATTERNS.any?(&.matches?(host))
   end
 
-  def self.header_allowed?(name : String) : Bool
+  def header_allowed?(name : String) : Bool
     name = name.downcase
     ALLOWED_REQUEST_HEADERS.includes?(name) ||
       ALLOWED_REQUEST_HEADER_PREFIXES.any? { |prefix| name.starts_with?(prefix) }
   end
 
-  def self.valid_header?(name : String, value : String) : Bool
+  def valid_header?(name : String, value : String) : Bool
     VALID_HEADER_NAME.matches?(name) && VALID_HEADER_VALUE.matches?(value)
   end
 
   # SABR streams video through this route, like DASH does through
   # /videoplayback, so it obeys the same `disable_proxy` setting.
-  def self.disabled? : Bool
+  def disabled? : Bool
     CONFIG.disabled?("dash")
   end
 
   # OPTIONS /proxy
-  def self.options(env)
+  def options(env)
     if disabled?
       env.response.status_code = 403
       return "Proxying is disabled on this instance."
@@ -99,7 +101,7 @@ module Invidious::Routes::Proxy
 
   # GET /proxy
   # POST /proxy
-  def self.proxy(env)
+  def proxy(env)
     if disabled?
       env.response.status_code = 403
       return "Proxying is disabled on this instance."
@@ -380,7 +382,7 @@ module Invidious::Routes::Proxy
     end
   end
 
-  private def self.build_query_without_proxy_params(params : HTTP::Params) : String?
+  private def build_query_without_proxy_params(params : HTTP::Params) : String?
     filtered = HTTP::Params.new
     params.each do |key, value|
       next if key == "__host" || key == "__headers" || key == "__path"
