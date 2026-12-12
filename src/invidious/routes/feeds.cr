@@ -76,6 +76,19 @@ module Invidious::Routes::Feeds
     sid = sid.as(String)
     token = user.token
 
+    if ack_notifications = env.params.query["ack_notifications"]?
+      notification_ids = ack_notifications.split(',').reject(&.empty?)
+      Invidious::Database::Users.clear_notifications(user, notification_ids)
+      user.notifications -= notification_ids
+
+      env.response.content_type = "application/json"
+      return JSON.build do |json|
+        json.object do
+          json.field "ok", true
+        end
+      end
+    end
+
     if user.preferences.unseen_only
       env.set "show_watched", true
     end
@@ -91,21 +104,60 @@ module Invidious::Routes::Feeds
     page = env.params.query["page"]?.try &.to_i?
     page ||= 1
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    notifications_acked = env.params.query["notifications_acked"]?.try &.to_i? || 0
+    notifications_acked = 0 if notifications_acked < 0
+
+    videos, notifications, has_more_notifications = Invidious::User::Users.get_subscription_feed(
+      user, max_results, page, notifications_acked
+    )
+    has_more = if max_results <= 0
+                 false
+               elsif user.preferences.notifications_only && !notifications.empty?
+                 has_more_notifications
+               else
+                 (videos.size + notifications.size) == max_results
+               end
+
+    if env.params.query["format"]? == "html"
+      env.response.content_type = "application/json"
+      content_html = render "src/invidious/views/feeds/subscription_items.ecr"
+
+      return JSON.build do |json|
+        json.object do
+          json.field "contentHtml", content_html
+          json.field "hasMore", has_more
+          json.field "page", page
+          json.field "notificationIds", notifications.map(&.id)
+          json.field "notificationsAcked",
+            user.preferences.notifications_only ? notifications_acked + notifications.size : 0
+        end
+      end
+    end
 
     if CONFIG.enable_user_notifications
-      # "updated" here is used for delivering new notifications, so if
-      # we know a user has looked at their feed e.g. in the past 10 minutes,
-      # they've already seen a video posted 20 minutes ago, and don't need
-      # to be notified.
-      Invidious::Database::Users.clear_notifications(user)
-      user.notifications = [] of String
+      # Notification delivery is gated by `feed_needs_update` in the
+      # notification and feed-refresh jobs; this block only clears items that
+      # have already been rendered. In notifications-only mode every rendered
+      # page is acknowledged so later offsets continue over the pending items.
+      if user.preferences.notifications_only || !has_more_notifications
+        notification_ids = notifications.map(&.id)
+        Invidious::Database::Users.clear_notifications(user, notification_ids)
+        user.notifications -= notification_ids
+
+        if user.preferences.notifications_only
+          notifications_acked += notification_ids.size
+        end
+      end
     end
     env.set "user", user
 
     # Used for pagination links
     base_url = "/feed/subscriptions"
     base_url += "?max_results=#{max_results}" if env.params.query.has_key?("max_results")
+    if user.preferences.notifications_only && notifications_acked > 0
+      separator = env.params.query.has_key?("max_results") ? "&" : "?"
+      base_url += "#{separator}notifications_acked=#{notifications_acked}"
+    end
 
     templated "feeds/subscriptions"
   end
@@ -250,7 +302,7 @@ module Invidious::Routes::Feeds
 
     params = HTTP::Params.parse(env.params.query["params"]? || "")
 
-    videos, notifications = Invidious::User::Users.get_subscription_feed(user, max_results, page)
+    videos, notifications, _ = Invidious::User::Users.get_subscription_feed(user, max_results, page)
 
     XML.build(indent: "  ", encoding: "UTF-8") do |xml|
       xml.element("feed", "xmlns:yt": "http://www.youtube.com/xml/schemas/2015",
