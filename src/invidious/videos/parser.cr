@@ -332,7 +332,12 @@ module Invidious::Videos::Parser
     # description_html = video_secondary_renderer.try &.dig?("description", "runs")
     #  .try &.as_a.try { |t| content_to_comment_html(t, video_id) }
 
-    description_html = parse_description(video_secondary_renderer.try &.dig?("attributedDescription"), video_id)
+    # Prefer the microformat description (video's original language).
+    if description.strip.empty?
+      description_html = parse_description(video_secondary_renderer.try &.dig?("attributedDescription"), video_id)
+    else
+      description_html = parse_content(text_to_parsed_content(description), video_id)
+    end
 
     # Video metadata
 
