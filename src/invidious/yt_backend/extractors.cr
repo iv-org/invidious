@@ -921,6 +921,8 @@ private module Parsers
   # the channel page and likely replaces the reelItemRenderer structure. It is
   # usually (always?) encapsulated in a richItemRenderer.
   #
+  # 2026-12-10: YouTube switched Shorts view counts in `overlayMetadata`
+  # from `secondaryText.content` to `secondRow.metadataParts[].text.content`.
   module ShortsLockupViewModelParser
     extend self
     include BaseParser
