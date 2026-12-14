@@ -103,6 +103,15 @@ CURRENT_TAG     = {{ "#{`git tag --points-at HEAD`.strip}" }}
 # any assets
 ASSET_COMMIT = {{ "#{`git rev-list HEAD --max-count=1 --abbrev-commit -- assets`.strip}" }}
 
+# Shaka Player build served to the SABR player: the minified one in release builds,
+# the readable debug build otherwise (easier to debug in the browser console).
+# `-Dminified_shaka_player` serves the minified one in a non-release build too.
+{% if flag?(:release) || flag?(:minified_shaka_player) %}
+  SHAKA_PLAYER_SCRIPT = "shaka-player.ui.js"
+{% else %}
+  SHAKA_PLAYER_SCRIPT = "shaka-player.ui.debug.js"
+{% end %}
+
 SOFTWARE = {
   "name"    => "invidious",
   "version" => "#{CURRENT_VERSION}-#{CURRENT_COMMIT}",
@@ -180,6 +189,10 @@ Invidious::Database.check_integrity(CONFIG)
   {% else %}
     {% puts run("../scripts/fetch-player-dependencies.cr").stringify %}
   {% end %}
+  # Run by the compiler like the script above, not as a separate `crystal run`: that
+  # one would link OpenSSL on its own (dynamically, against the OpenSSL the Docker
+  # image builds, whose shared library isn't installed)
+  {% puts run("../scripts/fetch-sabr-dependencies.cr").stringify %}
   {% puts "\nDone checking player dependencies, now compiling Invidious...\n" %}
 {% end %}
 

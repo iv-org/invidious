@@ -222,6 +222,12 @@ https_only: false
 ## Size of the HTTP pool used to connect to youtube. Each
 ## domain ('youtube.com', 'ytimg.com', ...) has its own pool.
 ##
+## The SABR player's proxy (/proxy) also has one pool per
+## host (googlevideo.com servers, youtube.com, ...). It is the
+## maximum number of requests to one host running at the same
+## time: more wait up to 5 seconds, then fail. Raise it on a
+## large instance if the logs show pool timeouts.
+##
 ## Accepted values: a positive integer
 ## Default: 100
 ##
@@ -257,8 +263,10 @@ https_only: false
 ##
 ## 'user' and 'password' are optional (leave empty for an unauthenticated proxy).
 ##
-## This is not used for loading the video streams from YouTube servers (circumvent YouTube restrictions)
-## Please instead configure the proxy in Invidious companion:
+## This proxy is also used for the video streams of the SABR player (/proxy
+## route) and of livestreams played with "Proxy videos" (local=true).
+## The other video streams are loaded through Invidious companion,
+## configure its proxy there:
 ## https://github.com/iv-org/invidious-companion/blob/master/config/config.example.toml
 ##
 #http_proxy:

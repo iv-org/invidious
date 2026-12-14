@@ -21,6 +21,12 @@ module Invidious::Routes::API::V1::Videos
       return Errors.error_json(500, ex)
     end
 
+    # Unplayable videos (except upcoming premieres) are an error, as before
+    # the watch page started rendering them.
+    if reason = video.unplayable_reason
+      return Errors.error_json(500, InfoException.new(HTML.unescape(video.subreason || reason)))
+    end
+
     return JSON.build do |json|
       Invidious::JSONify::APIv1.video(video, json, locale: locale, proxy: proxy)
     end
@@ -28,6 +34,7 @@ module Invidious::Routes::API::V1::Videos
 
   def self.captions(env)
     env.response.content_type = "application/json"
+    return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
 
     id = env.params.url["id"]
     region = env.params.query["region"]? || env.params.body["region"]?
@@ -52,6 +59,9 @@ module Invidious::Routes::API::V1::Videos
     rescue
       haltf env, 500
     end
+
+    # Unplayable videos are an error, as before the watch page started rendering them
+    haltf env, 500 if video.unplayable_reason
 
     captions = video.captions
 
@@ -181,6 +191,7 @@ module Invidious::Routes::API::V1::Videos
   # See https://support.jwplayer.com/articles/how-to-add-preview-thumbnails
   def self.storyboards(env)
     env.response.content_type = "application/json"
+    return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE) if !CONFIG.player_backend?
 
     id = env.params.url["id"]
     region = env.params.query["region"]?
@@ -192,6 +203,8 @@ module Invidious::Routes::API::V1::Videos
     rescue
       haltf env, 500
     end
+
+    haltf env, 500 if video.unplayable_reason
 
     width = env.params.query["width"]?.try &.to_i
     height = env.params.query["height"]?.try &.to_i
@@ -403,6 +416,10 @@ module Invidious::Routes::API::V1::Videos
       return Errors.error_json(500, ex)
     end
 
+    if reason = video.unplayable_reason
+      return Errors.error_json(500, InfoException.new(HTML.unescape(video.subreason || reason)))
+    end
+
     return JSON.build do |json|
       json.object do
         json.field "startTime", start_time
@@ -427,6 +444,11 @@ module Invidious::Routes::API::V1::Videos
     label = env.params.query["label"]?
     auto_generated = env.params.query["autogen"]? ? true : false
 
+    # Without `lang`, the transcripts are listed from the captions of the player data
+    if !lang && !CONFIG.player_backend?
+      return Errors.error_json(403, Config::NO_PLAYER_BACKEND_MESSAGE)
+    end
+
     # Return all available transcript options when none is given
     if !label && !lang
       begin
@@ -435,6 +457,10 @@ module Invidious::Routes::API::V1::Videos
         return Errors.error_json(404, ex)
       rescue ex
         return Errors.error_json(500, ex)
+      end
+
+      if reason = video.unplayable_reason
+        return Errors.error_json(500, InfoException.new(HTML.unescape(video.subreason || reason)))
       end
 
       response = JSON.build do |json|
@@ -475,6 +501,10 @@ module Invidious::Routes::API::V1::Videos
         return Errors.error_json(404, ex)
       rescue ex
         return Errors.error_json(500, ex)
+      end
+
+      if reason = video.unplayable_reason
+        return Errors.error_json(500, InfoException.new(HTML.unescape(video.subreason || reason)))
       end
 
       target_transcript = video.captions.select(&.name.== label)

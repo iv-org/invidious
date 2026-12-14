@@ -75,7 +75,8 @@ module Invidious::JSONify::APIv1
         json.field "hlsUrl", hlsvp
       end
 
-      json.field "dashUrl", "#{HOST_URL}/api/manifest/dash/id/#{video.id}"
+      # The manifest endpoint answers 403 without Invidious companion
+      json.field "dashUrl", "#{HOST_URL}/api/manifest/dash/id/#{video.id}" if CONFIG.player_backend?
 
       json.field "adaptiveFormats" do
         json.array do

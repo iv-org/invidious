@@ -13,6 +13,8 @@ module Invidious::Routes::API::Manifest
       return env.redirect "#{invidious_companion.public_url}/api/manifest/dash/id/#{id}?#{env.params.query}"
     end
 
+    haltf env, status_code: 403 if !CONFIG.player_backend?
+
     # Since some implementations create playlists based on resolution regardless of different codecs,
     # we can opt to only add a source to a representation if it has a unique height within that representation
     unique_res = env.params.query["unique_res"]?.try { |q| (q == "true" || q == "1").to_unsafe }
@@ -24,6 +26,9 @@ module Invidious::Routes::API::Manifest
     rescue
       haltf env, status_code: 403
     end
+
+    # An unplayable video (kept as an error-only record) has no stream
+    haltf env, status_code: 403 if video.unplayable_reason
 
     if dashmpd = video.dash_manifest_url
       response = YT_POOL.client &.get(URI.parse(dashmpd).request_target)
@@ -42,6 +47,10 @@ module Invidious::Routes::API::Manifest
 
       return manifest
     end
+
+    # Without Invidious companion the video has no stream (only the SABR player
+    # can play it): don't return an empty manifest
+    haltf env, status_code: 403 if video.no_backend_streams?
 
     # Ditto, only proxify URLs if `local=true` is used
     if local
@@ -166,6 +175,7 @@ module Invidious::Routes::API::Manifest
 
   # /api/manifest/hls_playlist/*
   def self.get_hls_playlist(env)
+    haltf env, status_code: 403 if !CONFIG.player_backend?
     response = YT_POOL.client &.get(env.request.path)
 
     if response.status_code != 200
@@ -222,6 +232,7 @@ module Invidious::Routes::API::Manifest
 
   # /api/manifest/hls_variant/*
   def self.get_hls_variant(env)
+    haltf env, status_code: 403 if !CONFIG.player_backend?
     response = YT_POOL.client &.get(env.request.path)
 
     if response.status_code != 200

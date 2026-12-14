@@ -9,6 +9,18 @@
   z-index: -100;
 }
 
+/* SABR player: fill the iframe too, instead of the watch page's margins and
+   aspect-ratio padding (sabr_player.css, loaded after this file) */
+body #sabr-player-container {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0 !important;
+}
+
 .watch-on-invidious {
   font-size: 1.3em !important;
   font-weight: bold;
