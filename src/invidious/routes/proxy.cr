@@ -35,8 +35,10 @@ module Invidious::Routes::Proxy
     "accept-ranges",
     "content-range",
     "content-encoding",
-    # For cache
+    # For cache. Cache-Control takes precedence over Expires: forward it too, so
+    # the browser follows YouTube's caching rules (e.g. no-store) exactly.
     "age",
+    "cache-control",
     "expires",
     "last-modified",
   ]
