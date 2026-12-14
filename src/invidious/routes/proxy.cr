@@ -177,15 +177,15 @@ module Invidious::Routes::Proxy
       end
     end
 
-    if target_path == "/videoplayback"
-      # The SABR scheme plugin reads UMP parts incrementally from the response
-      # stream, so make sure the upstream sends us raw bytes (no gzip/deflate).
-      # The upstream Content-Encoding isn't forwarded, so this can't be changed.
+    # Media (SABR requests, and live segments whose parameters are in the path:
+    # /videoplayback/id/.../sq/...) doesn't compress: ask for raw bytes.
+    if target_path == "/videoplayback" || target_path.starts_with?("/videoplayback/")
       request_headers["Accept-Encoding"] = "identity"
     else
       # Copy Accept-Encoding header for other requests so Youtube serves us
-      # a compressed version of the files. (Like base.js, which is the player
-      # and it weights ~2.8MiB uncompressed and ~700MiB compressed)
+      # a compressed version of the files, forwarded as is with their
+      # Content-Encoding (like base.js, the player: ~2.8MiB uncompressed and
+      # ~700KiB compressed)
       if accept_encoding = env.request.headers["Accept-Encoding"]?
         request_headers["Accept-Encoding"] = accept_encoding if VALID_HEADER_VALUE.matches?(accept_encoding)
       end
