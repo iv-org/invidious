@@ -921,6 +921,8 @@ private module Parsers
   # the channel page and likely replaces the reelItemRenderer structure. It is
   # usually (always?) encapsulated in a richItemRenderer.
   #
+  # 2026-12-10: YouTube switched Shorts view counts in `overlayMetadata`
+  # from `secondaryText.content` to `secondRow.metadataParts[].text.content`.
   module ShortsLockupViewModelParser
     extend self
     include BaseParser
@@ -940,11 +942,35 @@ private module Parsers
         "onTap", "innertubeCommand", "reelWatchEndpoint", "videoId"
       ).as_s
 
-      title = item_contents.dig("overlayMetadata", "primaryText", "content").as_s
+      overlay_metadata = item_contents.dig?("overlayMetadata")
 
-      view_count = short_text_to_number(
-        item_contents.dig("overlayMetadata", "secondaryText", "content").as_s
-      )
+      title = overlay_metadata.try &.dig?("primaryText", "content").try &.as_s
+      metadata_parts = overlay_metadata.try &.dig?("secondRow", "metadataParts").try &.as_a
+
+      view_count_text = nil
+      metadata_parts.try &.each do |part|
+        # Skip if the short is for memebrs only
+        # ```
+        # "secondRow": {
+        #   "metadataParts": [
+        #     { "text": { "content": "✪ Members only" } }
+        #   ]
+        # }
+        # ```
+        if (text = part.dig?("text", "content").try &.as_s?) && text.includes?("✪")
+          next
+        end
+
+        if view_count_text.nil?
+          if (text = part.dig?("text", "content").try &.as_s?) && text.includes?("views")
+            view_count_text = text
+          end
+        end
+
+        break if !view_count_text.nil?
+      end
+
+      view_count = short_text_to_number(view_count_text || "0")
 
       # Approximate to one minute, as "shorts" generally don't exceed that.
       # NOTE: The actual duration is not provided by Youtube anymore.
@@ -952,7 +978,7 @@ private module Parsers
       duration = 60_i32
 
       SearchVideo.new({
-        title:              title,
+        title:              title || "missing title",
         id:                 video_id,
         author:             author_fallback.name,
         ucid:               author_fallback.id,
@@ -960,7 +986,9 @@ private module Parsers
         views:              view_count,
         description_html:   "",
         length_seconds:     duration,
-        premiere_timestamp: Time.unix(0),
+        # Shorts cannot be premiered when uploading a
+        # video to Youtube, so this will be always nil.
+        premiere_timestamp: nil,
         author_verified:    false,
         author_thumbnail:   nil,
         badges:             VideoBadges::None,
