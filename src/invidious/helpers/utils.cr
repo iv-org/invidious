@@ -345,7 +345,7 @@ end
 def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
   if url = endpoint.dig?("urlEndpoint", "url").try &.as_s
     url = URI.parse(url)
-    displayed_url = text
+    displayed_url = reduce_uri(text)
 
     if url.host == "youtu.be"
       url = "/watch?v=#{url.request_target.lstrip('/')}"
@@ -354,14 +354,27 @@ def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
         # Sometimes, links can be corrupted (why?) so make sure to fallback
         # nicely. See https://github.com/iv-org/invidious/issues/2682
         url = url.query_params["q"]? || ""
-        displayed_url = url
+
+        # Only allow http(s) and relative URLs. Other schemes (such as
+        # "javascript:") must never be inserted into the page. Strip
+        # whitespace and control characters first, as browsers ignore them
+        # when parsing URLs (e.g. "java\tscript:").
+        normalized_url = url.gsub(/[\x00-\x20]/, "")
+        begin
+          scheme = URI.parse(normalized_url).scheme
+          return text unless scheme.nil? || scheme == "http" || scheme == "https"
+        rescue URI::Error | OverflowError
+          return text
+        end
+
+        displayed_url = HTML.escape(reduce_uri(url))
       else
         url = url.request_target
-        displayed_url = "youtube.com#{url}"
+        displayed_url = HTML.escape(reduce_uri("youtube.com#{url}"))
       end
     end
 
-    text = %(<a href="#{url}">#{reduce_uri(displayed_url)}</a>)
+    text = %(<a href="#{HTML.escape(url.to_s)}">#{displayed_url}</a>)
   elsif watch_endpoint = endpoint.dig?("watchEndpoint")
     start_time = watch_endpoint["startTimeSeconds"]?.try &.as_i
     link_video_id = watch_endpoint["videoId"].as_s
@@ -376,9 +389,9 @@ def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
     # See: https://github.com/iv-org/invidious/issues/3063
     if link_video_id == video_id
       start_time ||= 0
-      text = %(<a href="#{url}" data-onclick="jump_to_time" data-jump-time="#{start_time}">#{reduce_uri(text)}</a>)
+      text = %(<a href="#{HTML.escape(url)}" data-onclick="jump_to_time" data-jump-time="#{start_time}">#{reduce_uri(text)}</a>)
     else
-      text = %(<a href="#{url}">#{text}</a>)
+      text = %(<a href="#{HTML.escape(url)}">#{text}</a>)
     end
   elsif url = endpoint.dig?("commandMetadata", "webCommandMetadata", "url").try &.as_s
     if text.starts_with?(/\s?[@#]/)
@@ -386,9 +399,9 @@ def parse_link_endpoint(endpoint : JSON::Any, text : String, video_id : String)
       # See:
       #  - https://github.com/iv-org/invidious/issues/3038
       #  - https://github.com/iv-org/invidious/issues/3062
-      text = %(<a href="#{url}">#{text}</a>)
+      text = %(<a href="#{HTML.escape(url)}">#{text}</a>)
     else
-      text = %(<a href="#{url}">#{reduce_uri(text)}</a>)
+      text = %(<a href="#{HTML.escape(url)}">#{reduce_uri(text)}</a>)
     end
   end
   return text
