@@ -218,7 +218,7 @@ module Invidious::Channels::About
 
         if video_count == 0
           if video_metadata_part = parts.find { |i| i.dig?("text", "content").try(&.as_s?).try(&.includes?("video")) }
-            video_count = short_text_to_number(video_metadata_part.dig("text", "content").as_s.split(" ")[0]).to_i32
+            video_count = short_text_to_number(video_metadata_part.dig("text", "content").as_s.split(" ")[0].delete(',')).to_i32
           end
         end
 
