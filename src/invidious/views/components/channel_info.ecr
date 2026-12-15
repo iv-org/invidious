@@ -35,6 +35,22 @@
 
 <div class="h-box">
     <div id="descriptionWrapper"><p><span style="white-space:pre-wrap"><%= channel.description_html %></span></p></div>
+    <% channel_stats = [] of String %>
+    <% if channel.video_count > 0 %>
+        <% channel_stats << I18n.translate_count(locale, "generic_videos_count", channel.video_count, NumberFormatting::Separator) %>
+    <% end %>
+    <% if channel.total_views > 0 %>
+        <% channel_stats << I18n.translate_count(locale, "generic_views_count", channel.total_views, NumberFormatting::Separator) %>
+    <% end %>
+    <% if channel.joined.to_unix > 0 %>
+        <% channel_stats << I18n.translate(locale, "Joined `x`", channel.joined.to_s("%b %-d, %Y")) %>
+    <% end %>
+    <% if (region = channel.region) && !region.empty? %>
+        <% channel_stats << I18n.translate(locale, "Location: `x`", HTML.escape(region)) %>
+    <% end %>
+    <% if !channel_stats.empty? %>
+        <p class="channel-stats" style="opacity: 0.75; font-size: 0.9em;"><%= channel_stats.join(" &bull; ") %></p>
+    <% end %>
 </div>
 
 <div class="pure-g h-box">
