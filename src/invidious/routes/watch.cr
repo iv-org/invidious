@@ -76,7 +76,9 @@ module Invidious::Routes::Watch
       notifications.delete(id)
     end
 
-    if nojs
+    # Videos with comments turned off have nothing to load: the template shows
+    # a message instead.
+    if nojs && video.comments?
       begin
         if preferences
           source = preferences.comments[0]
@@ -100,15 +102,13 @@ module Invidious::Routes::Watch
           comment_html = JSON.parse(Comments.fetch_youtube(id, nil, "html", locale, preferences.thin_mode, region))["contentHtml"]
         end
       rescue ex
-        # An unplayable video renders its error page (or the "can't be played on
-        # this instance" one below): comments that can't be loaded (often the
-        # case then) must not replace it
-        raise ex if playable
-        LOGGER.debug("watch: couldn't load the comments of unplayable video #{id}: #{ex.message}")
+        # Comments that can't be loaded must not replace the watch page (or the
+        # error page of an unplayable video): render it without them.
+        LOGGER.debug("watch: couldn't load the comments of video #{id}: #{ex.message}")
       end
-
-      comment_html ||= ""
     end
+
+    comment_html ||= ""
 
     fmt_stream = video.fmt_stream
     adaptive_fmts = video.adaptive_fmts
