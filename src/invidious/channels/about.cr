@@ -271,7 +271,7 @@ module Invidious::Channels::About
 
   private def extract_about_continuation(initdata) : String?
     page_header = initdata.dig?("header", "pageHeaderRenderer", "content", "pageHeaderViewModel")
-    return nil unless page_header
+    return unless page_header
 
     panel = page_header.dig?(
       "description", "descriptionPreviewViewModel",
@@ -292,12 +292,12 @@ module Invidious::Channels::About
 
   private def fetch_about_view_model(initdata) : JSON::Any?
     continuation = extract_about_continuation(initdata)
-    return nil unless continuation
+    return unless continuation
 
     about_data = begin
       YoutubeAPI.browse(continuation)
     rescue
-      return nil
+      return
     end
 
     about_data["onResponseReceivedEndpoints"]?.try(&.as_a?).try do |endpoints|
