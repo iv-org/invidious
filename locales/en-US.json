@@ -524,5 +524,7 @@
     "timeline_parse_error_show_technical_details": "Show technical details",
     "dmca_content": "This video cannot be downloaded on this instance due to a DMCA/copyright infringement letter sent to the instance administrator.",
     "video_details_ai_made": "AI Made video?:",
-    "error_from_youtube_unplayable": "Video unplayable due to an error from YouTube:"
+    "error_from_youtube_unplayable": "Video unplayable due to an error from YouTube:",
+    "Joined `x`": "Joined `x`",
+    "Location: `x`": "Location: `x`"
 }
