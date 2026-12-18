@@ -73,7 +73,9 @@ db:
 ## Read the post-install documentation for advanced reverse proxy
 ## documentation: https://docs.invidious.io/installation/#post-install-configuration
 ##
-## Accepted values: "http(s)://<IP-HOSTNAME>:<Port>"
+## Accepted values:
+## - "http(s)://<IP-HOSTNAME>:<Port>"
+## - "http+unix://<URL-ENCODED PATH>"
 ## Default: <none>
 ##
 #invidious_companion:

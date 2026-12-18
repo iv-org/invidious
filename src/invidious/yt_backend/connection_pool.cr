@@ -230,23 +230,28 @@ def add_yt_headers(request, no_cookies)
 end
 
 def make_client(url : URI, region = nil, force_resolve : Bool = false, force_youtube_headers : Bool = false, use_http_proxy : Bool = true)
-  client = url.scheme == "https" ? HTTP::Client.new(url, tls: TLS_CONTEXT) : HTTP::Client.new(url)
-  configure_proxy(client) if CONFIG.http_proxy && use_http_proxy
+  if url.scheme == "http+unix"
+    client = HTTP::Client.new(UNIXSocket.new(url.host.not_nil!))
+  else
+    client = url.scheme == "https" ? HTTP::Client.new(url, tls: TLS_CONTEXT) : HTTP::Client.new(url)
 
-  # Force the usage of a specific configured IP Family
-  if force_resolve
-    client.family = CONFIG.force_resolve
-    client.family = Socket::Family::INET if client.family == Socket::Family::UNSPEC
-  end
+    configure_proxy(client) if CONFIG.http_proxy && use_http_proxy
 
-  # ytimg.com does not contain any cookies, so we skip the youtube cookies
-  # for that domain and subdomains (i9.ytimg.com, i.ytimg.com, etc)
-  yt = url.host.try { |host| host == "youtube.com" || host.ends_with?(".youtube.com") }
-  ytimg = url.host.try { |host| host == "ytimg.com" || host.ends_with?(".ytimg.com") }
-  youtube_domain = yt || ytimg
+    # Force the usage of a specific configured IP Family
+    if force_resolve
+      client.family = CONFIG.force_resolve
+      client.family = Socket::Family::INET if client.family == Socket::Family::UNSPEC
+    end
 
-  client.before_request do |r|
-    add_yt_headers(r, ytimg) if youtube_domain || force_youtube_headers
+    # ytimg.com does not contain any cookies, so we skip the youtube cookies
+    # for that domain and subdomains (i9.ytimg.com, i.ytimg.com, etc)
+    yt = url.host.try { |host| host == "youtube.com" || host.ends_with?(".youtube.com") }
+    ytimg = url.host.try { |host| host == "ytimg.com" || host.ends_with?(".ytimg.com") }
+    youtube_domain = yt || ytimg
+
+    client.before_request do |r|
+      add_yt_headers(r, ytimg) if youtube_domain || force_youtube_headers
+    end
   end
 
   client.read_timeout = 10.seconds

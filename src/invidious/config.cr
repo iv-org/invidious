@@ -319,6 +319,11 @@ class Config
           companion.public_url = URI.parse("/companion")
           companion.builtin_proxy = true
         end
+
+        if companion.private_url.scheme == "http+unix" && !companion.private_url.host
+          puts("Config: The value of 'private_url' needs a host (after the first two slashes, for example 'http+unix//%2Ftmp%2Finvidious-companion.sock/companion').")
+          exit(1)
+        end
       end
     else
       # SABR streams through the /proxy route, so `disable_proxy` disables it along with DASH
