@@ -58,7 +58,7 @@ struct CompanionWrapper
 
   def initialize(companion : Config::CompanionConfig)
     @companion = companion
-    @client = make_client(companion.private_url, use_http_proxy: false)
+    @client = make_client(companion.private_url, use_http_proxy: false, allow_unix: true)
   end
 
   def close
@@ -79,7 +79,7 @@ struct CompanionConnectionPool
 
     @pool = DB::Pool(CompanionWrapper).new(options) do
       companion = CONFIG.invidious_companion.sample
-      make_client(companion.private_url, use_http_proxy: false)
+      make_client(companion.private_url, use_http_proxy: false, allow_unix: true)
       CompanionWrapper.new(companion: companion)
     end
   end
@@ -93,7 +93,7 @@ struct CompanionConnectionPool
       wrapper.close
 
       companion = CONFIG.invidious_companion.sample
-      make_client(companion.private_url, use_http_proxy: false)
+      make_client(companion.private_url, use_http_proxy: false, allow_unix: true)
       wrapper = CompanionWrapper.new(companion: companion)
 
       response = yield wrapper
@@ -229,9 +229,12 @@ def add_yt_headers(request, no_cookies)
   end
 end
 
-def make_client(url : URI, region = nil, force_resolve : Bool = false, force_youtube_headers : Bool = false, use_http_proxy : Bool = true)
-  if url.scheme == "http+unix"
-    client = HTTP::Client.new(UNIXSocket.new(url.host.not_nil!))
+def make_client(url : URI, region = nil, force_resolve : Bool = false, force_youtube_headers : Bool = false, use_http_proxy : Bool = true, allow_unix : Bool = false)
+  if allow_unix && url.scheme == "http+unix"
+    socket = UNIXSocket.new(url.host.not_nil!)
+    socket.write_timeout = 10.seconds
+    socket.read_timeout = 10.seconds
+    client = HTTP::Client.new(socket)
   else
     client = url.scheme == "https" ? HTTP::Client.new(url, tls: TLS_CONTEXT) : HTTP::Client.new(url)
 
@@ -252,16 +255,16 @@ def make_client(url : URI, region = nil, force_resolve : Bool = false, force_you
     client.before_request do |r|
       add_yt_headers(r, ytimg) if youtube_domain || force_youtube_headers
     end
+
   end
 
   client.read_timeout = 10.seconds
   client.connect_timeout = 10.seconds
-
   return client
 end
 
-def make_client(url : URI, region = nil, force_resolve : Bool = false, use_http_proxy : Bool = true, &)
-  client = make_client(url, region, force_resolve: force_resolve, use_http_proxy: use_http_proxy)
+def make_client(url : URI, region = nil, force_resolve : Bool = false, use_http_proxy : Bool = true, allow_unix : Bool = false, &)
+  client = make_client(url, region, force_resolve: force_resolve, use_http_proxy: use_http_proxy, allow_unix: allow_unix)
   begin
     yield client
   ensure
