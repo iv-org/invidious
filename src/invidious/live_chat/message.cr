@@ -21,7 +21,7 @@ module Invidious::LiveChat
   end
 
   # Both chat rows and pinned messages use this representation.
-  private def parse_item(item : JSON::Any) : Message?
+  private def parse_item(item : JSON::Any, target_id : String? = nil) : Message?
     kind, renderer = if paid = item["liveChatPaidMessageRenderer"]?
                        {"paid", paid}
                      elsif sticker = item["liveChatPaidStickerRenderer"]?
@@ -39,7 +39,7 @@ module Invidious::LiveChat
                        return
                      end
 
-    id = renderer["id"]?.try(&.as_s?) || ""
+    id = target_id || renderer["id"]?.try(&.as_s?) || ""
     return if kind != "notice" && id.blank?
     header = renderer.dig?("header", "liveChatSponsorshipsHeaderRenderer")
     author = (header || renderer).dig?("authorName", "simpleText").try(&.as_s?) || ""
@@ -79,12 +79,12 @@ module Invidious::LiveChat
     parts
   end
 
-  # Only pass a single image identifier to the existing same-origin proxy.
+  # Keep the original image host, passing only an identifier to its proxy.
   private def thumbnail(image : JSON::Any?) : String?
     url = image.try(&.["thumbnails"]?).try(&.as_a?).try(&.last?).try(&.["url"]?).try(&.as_s?)
     return unless url
-    if match = url.match(%r{\A(?:https:)?//(?:yt3\.ggpht\.com|lh3\.googleusercontent\.com)/([A-Za-z0-9_=-]+)\z})
-      "/ggpht/#{match[1]}"
+    if match = url.match(%r{\A(?:https:)?//(yt3\.ggpht\.com|lh3\.googleusercontent\.com)/([A-Za-z0-9_=-]+)\z})
+      match[1] == "lh3.googleusercontent.com" ? "/ggpht/lh3/#{match[2]}" : "/ggpht/#{match[2]}"
     end
   end
 

@@ -2,6 +2,19 @@ require "spectator"
 require "../../src/invidious/live_chat_cache"
 
 Spectator.describe Invidious::LiveChatCache do
+  it "closes a slow upstream without closing a client returned to the pool" do
+    deadline = Invidious::LiveChatCache::Deadline.new(50.milliseconds)
+    released = IO::Memory.new
+    deadline.watch(released).call
+    slow = IO::Memory.new
+    stop = deadline.watch(slow)
+    sleep 100.milliseconds
+    stop.call
+    expect(released.closed?).to be_false
+    expect(slow.closed?).to be_true
+    expect { deadline.watch(released) }.to raise_error(IO::TimeoutError)
+  end
+
   it "queues one owner per new key when all upstream slots are busy" do
     started = ::Channel(Nil).new(128)
     release = ::Channel(Nil).new

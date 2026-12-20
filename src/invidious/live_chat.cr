@@ -5,26 +5,33 @@ require "./live_chat/message"
 module Invidious::LiveChat
   extend self
 
-  def fetch(video_id : String, continuation : String?, mode : String? = nil, region : String? = nil) : String
+  def fetch(video_id : String, continuation : String?, mode : String? = nil, region : String? = nil, deadline = nil) : String
     client = YoutubeAPI::ClientConfig.new(region: region)
-    return parse(YoutubeAPI.get_live_chat(continuation, client)).to_json if continuation
+    return parse(YoutubeAPI.get_live_chat(continuation, client, deadline)).to_json if continuation
 
-    token = initial_token(YoutubeAPI.next({"videoId" => video_id}, client_config: client))
+    watch = YoutubeAPI.next({"videoId" => video_id}, client_config: client, deadline: deadline)
+    token, selected, tokens = initial_session(watch, mode)
     return parse(nil).to_json unless token
 
-    data = YoutubeAPI.get_live_chat(token, client)
-    selected, tokens = mode_options(data)
-    if mode && mode != selected && (reload = tokens[mode]?)
-      data = YoutubeAPI.get_live_chat(reload, client)
-      selected = mode_options(data).first || mode
+    data = YoutubeAPI.get_live_chat(token, client, deadline)
+    current, options = mode_options(data)
+    selected = current || selected
+    tokens.merge!(options)
+    if mode && mode != selected && (reload = options[mode]?)
+      data = YoutubeAPI.get_live_chat(reload, client, deadline)
+      current, options = mode_options(data)
+      selected = current || mode
+      tokens.merge!(options)
     end
     return parse(data).merge({mode: selected, modes: tokens.keys}).to_json
   end
 
   # The client requests English. Match names rather than assuming menu order.
   def mode_options(data : Hash(String, JSON::Any))
-    items = data.dig?("continuationContents", "liveChatContinuation", "header", "liveChatHeaderRenderer",
-      "viewSelector", "sortFilterSubMenuRenderer", "subMenuItems").try(&.as_a?)
+    renderer = data.dig?("continuationContents", "liveChatContinuation") ||
+               data.dig?("contents", "twoColumnWatchNextResults", "conversationBar", "liveChatRenderer")
+    items = renderer.try(&.dig?("header", "liveChatHeaderRenderer",
+      "viewSelector", "sortFilterSubMenuRenderer", "subMenuItems")).try(&.as_a?)
     tokens = {} of String => String
     selected = nil
     items.try &.each do |item|
@@ -41,12 +48,16 @@ module Invidious::LiveChat
     return selected, tokens
   end
 
-  def initial_token(data : Hash(String, JSON::Any)) : String?
+  # Some streams only advertise filters on the watch page, never in polls.
+  def initial_session(data : Hash(String, JSON::Any), mode : String? = nil)
     raise "Missing watch results" unless data.dig?("contents", "twoColumnWatchNextResults").try(&.as_h?)
     renderer = data.dig?("contents", "twoColumnWatchNextResults", "conversationBar", "liveChatRenderer")
-    return if !renderer || renderer["isReplay"]?.try(&.as_bool?)
+    return {nil, nil, {} of String => String} if !renderer || renderer["isReplay"]?.try(&.as_bool?)
 
-    return poll_params(renderer)[:continuation]
+    selected, tokens = mode_options(data)
+    return {tokens[mode], mode, tokens} if mode && tokens.has_key?(mode)
+    token = poll_params(renderer)[:continuation] || (selected && tokens[selected]?)
+    return {token, selected, tokens}
   end
 
   # nil means chat was unavailable on the watch page. An incomplete poll must retry.
@@ -55,6 +66,7 @@ module Invidious::LiveChat
     raise "Missing live chat response" if data && !chat.try(&.as_h?)
     pins = [] of NamedTuple(actionId: String, message: Message?)
     messages = [] of Message
+    replacements = [] of NamedTuple(targetId: String, message: Message)
     removed_ids = [] of String
     cleared_authors = [] of String
 
@@ -63,6 +75,16 @@ module Invidious::LiveChat
       if item = action.dig?("addChatItemAction", "item")
         if message = parse_item(item)
           messages << message
+        end
+      elsif replacement = action["replaceChatItemAction"]?
+        target = replacement["targetItemId"]?.try(&.as_s?)
+        next if !target || target.blank?
+        # Preserve the original row identity for later moderation actions.
+        if updated = replacement["replacementItem"]?.try { |contents| parse_item(contents, target) }
+          replacements << {targetId: target, message: updated}
+          if index = messages.index { |post| post[:id] == target }
+            messages[index] = updated
+          end
         end
       elsif banner = action.dig?("addBannerToLiveChatCommand", "bannerRenderer", "liveChatBannerRenderer")
         next unless banner["bannerType"]? == "LIVE_CHAT_BANNER_TYPE_PINNED_MESSAGE"
@@ -94,7 +116,7 @@ module Invidious::LiveChat
 
     # Return the entire upstream batch. The viewer applies its own limit after
     # merging overlapping messages and processing deletions.
-    return {messages: messages, removedIds: removed_ids, clearedAuthors: cleared_authors, pins: pins}.merge(poll_params(chat))
+    return {messages: messages, replacements: replacements, removedIds: removed_ids, clearedAuthors: cleared_authors, pins: pins}.merge(poll_params(chat))
   end
 
   private def poll_params(chat : JSON::Any?)

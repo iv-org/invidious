@@ -1310,6 +1310,7 @@ var SABRPlayer = (function () {
     if (!player || !videoElement) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     var t = e.target;
+    if (t && t.closest && t.closest('#live-chat')) return;
     var tag = (t && t.tagName) || '';
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (t && t.isContentEditable)) return;
     // Let a focused button (e.g. a Shaka control or menu item) handle its own activation.

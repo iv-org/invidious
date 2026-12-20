@@ -22,7 +22,22 @@ Spectator.describe Invidious::LiveChat do
     end
   end
 
-  describe ".initial_token" do
+  describe ".initial_session" do
+    it "uses the requested watch-page filter even when the poll has no header" do
+      data = JSON.parse(<<-JSON).as_h
+        {"contents":{"twoColumnWatchNextResults":{"conversationBar":{"liveChatRenderer":{
+          "header":{"liveChatHeaderRenderer":{"viewSelector":{"sortFilterSubMenuRenderer":{"subMenuItems":[
+            {"title":"Top chat","selected":true,"continuation":{"reloadContinuationData":{"continuation":"t"}}},
+            {"title":"Live chat","continuation":{"reloadContinuationData":{"continuation":"l"}}}
+          ]}}}},
+          "continuations":[{"reloadContinuationData":{"continuation":"first"}}]
+        }}}}}
+        JSON
+      tokens = {"top" => "t", "live" => "l"}
+      expect(Invidious::LiveChat.initial_session(data)).to eq({"first", "top", tokens})
+      expect(Invidious::LiveChat.initial_session(data, "live")).to eq({"l", "live", tokens})
+    end
+
     it "uses the live conversation bar and ignores replays" do
       data = JSON.parse(<<-JSON).as_h
         {"contents":{"twoColumnWatchNextResults":{"conversationBar":{"liveChatRenderer":{
@@ -30,14 +45,30 @@ Spectator.describe Invidious::LiveChat do
         }}}}}
         JSON
 
-      expect(Invidious::LiveChat.initial_token(data)).to eq("first")
+      expect(Invidious::LiveChat.initial_session(data).first).to eq("first")
       data.dig("contents", "twoColumnWatchNextResults", "conversationBar", "liveChatRenderer").as_h["isReplay"] = JSON::Any.new(true)
-      expect(Invidious::LiveChat.initial_token(data)).to be_nil
-      expect { Invidious::LiveChat.initial_token(JSON.parse("{}").as_h) }.to raise_error(Exception)
+      expect(Invidious::LiveChat.initial_session(data).first).to be_nil
+      expect { Invidious::LiveChat.initial_session(JSON.parse("{}").as_h) }.to raise_error(Exception)
     end
   end
 
   describe ".parse" do
+    it "replaces earlier rows and keeps the original target ID for moderation" do
+      data = JSON.parse(<<-JSON).as_h
+        {"continuationContents":{"liveChatContinuation":{"actions":[
+          {"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"id":"a","message":{"simpleText":"old"}}}}},
+          {"replaceChatItemAction":{"targetItemId":"a","replacementItem":{"liveChatTextMessageRenderer":{"id":"b","message":{"simpleText":"new"}}}}},
+          {"replaceChatItemAction":{"targetItemId":"previous","replacementItem":{"liveChatTextMessageRenderer":{"message":{"simpleText":"updated"}}}}},
+          {"replaceChatItemAction":{"targetItemId":"unsupported","replacementItem":{}}},
+          {"removeChatItemAction":{"targetItemId":"a"}}
+        ]}}}
+        JSON
+      result = Invidious::LiveChat.parse(data)
+      expect(result[:messages].map { |row| {row[:id], row[:text]} }).to eq([{"a", "new"}])
+      expect(result[:replacements].map { |edit| {edit[:targetId], edit[:message][:id]} }).to eq([{"a", "a"}, {"previous", "previous"}])
+      expect(result[:removedIds]).to eq(["a"])
+    end
+
     it "includes the posting interval in slow mode notices" do
       notice = {id: "slow", text: {runs: [{text: "Slow mode is on"}]},
                 subtext: {runs: [{text: "Send a message every "}, {text: "10 seconds"}]}}
@@ -166,7 +197,7 @@ Spectator.describe Invidious::LiveChat do
       expect(items.map { |m| m[:kind] }).to eq(["paid", "sticker", "membership", "text"])
       expect(items[0][:purchaseAmountText]).to eq("¥500")
       expect(items[0][:color]).to eq(4278248959_i64)
-      expect(items[1][:parts].first).to eq({text: "OK", image: "/ggpht/icon=s80"})
+      expect(items[1][:parts].first).to eq({text: "OK", image: "/ggpht/lh3/icon=s80"})
       expect(items[2][:text]).to eq("Welcome!")
       expect(items[3][:text]).to eq(":a::b:")
       expect(items[3][:parts].map { |p| p[:image] }).to eq(["/ggpht/a", nil])

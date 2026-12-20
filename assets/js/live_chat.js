@@ -3,7 +3,7 @@
 (function () {
     // Start at poll() for transport, render() for a batch, createRow() for a post.
     var MAX_ROWS = 150;
-    var MAX_TRIMMED_IDS = 10000;
+    var MAX_REPLAY_IDS = 10000;
 
     var chat = document.getElementById('live-chat');
     if (!chat) return;
@@ -42,9 +42,21 @@
         }
         following = !reading && nearBottom();
     }, true);
+    // Only scrollable rows need a separate keyboard stop.
+    function updateFocus(row) {
+        if (row.scrollHeight > row.clientHeight) row.tabIndex = 0;
+        else row.removeAttribute('tabindex');
+    }
+
     if (typeof ResizeObserver !== 'undefined') {
-        var resize = new ResizeObserver(function () {
-            if (chat.open && following) log.scrollTop = log.scrollHeight;
+        var resize = new ResizeObserver(function (entries) {
+            entries.forEach(function (entry) {
+                var row = entry.target;
+                if (row === log) {
+                    if (chat.open && following) log.scrollTop = log.scrollHeight;
+                } else if (row.parentNode === log) updateFocus(row);
+                else resize.unobserve(row);
+            });
         });
         resize.observe(log);
     }
@@ -59,7 +71,7 @@
 
     function appendPart(text, part, sticker) {
         // Use only Invidious image proxy paths and keep the text available offline.
-        if (!part.image || !/^\/ggpht\/(?:ytc\/)?[A-Za-z0-9_=-]+$/.test(part.image)) {
+        if (!part.image || !/^\/ggpht\/(?:(?:ytc|lh3)\/)?[A-Za-z0-9_=-]+$/.test(part.image)) {
             text.appendChild(document.createTextNode(part.text));
             return;
         }
@@ -72,22 +84,24 @@
         image.className = sticker ? 'chat-sticker' : 'chat-emoji';
         image.loading = 'lazy';
         image.onerror = function () {
-            // The fallback can wrap onto multiple lines. Preserve the user's
-            // follow state before the row changes height.
-            var pinned = following && !reading && chat.open && log.contains(image);
+            // The fallback can wrap above the reader's current post.
+            var position = chat.open && log.contains(image) && savePosition(true);
             image.remove();
             fallback.className = '';
             fallback.removeAttribute('aria-hidden');
-            if (pinned) log.scrollTop = log.scrollHeight;
+            if (position) {
+                updateFocus(text.parentNode);
+                restorePosition(position);
+            }
         };
         image.src = part.image;
         text.appendChild(image);
         text.appendChild(fallback);
     }
 
-    function updatePin(changes, cleared) {
+    function updatePin(changes, cleared, reset) {
         var previous = pin;
-        if (!continuation || (pin && cleared && cleared.has(pin.message.authorId))) pin = null;
+        if (reset || (pin && cleared && cleared.has(pin.message.authorId))) pin = null;
         (changes || []).forEach(function (change) {
             if (change.message) pin = change;
             else if (pin && pin.actionId === change.actionId) pin = null;
@@ -146,6 +160,8 @@
         row.appendChild(text);
         row.authorId = message.authorId;
         row.timestampUsec = message.timestampUsec;
+        if (resize) resize.observe(row);
+        else row.tabIndex = 0;
         return row;
     }
 
@@ -154,16 +170,19 @@
         var removed = (data.removedIds || []).slice();
         if (data.clearedAuthors && data.clearedAuthors.length) {
             var cleared = new Set(data.clearedAuthors);
+            // The server explicitly lists posts preceding a clear in removedIds.
+            // Other posts in this batch survived it, even on a repeated batch.
+            var received = new Set(data.messages.map(function (message) { return message.id; }));
             messages.forEach(function (row, id) {
-                if (row.authorId && cleared.has(row.authorId)) removed.push(id);
+                if (row.authorId && cleared.has(row.authorId) && !received.has(id)) removed.push(id);
             });
         }
         return { ids: removed, authors: cleared };
     }
 
     function removeMessages(removed) {
-        // Keep moderation decisions for the lifetime of this page.
         removed.forEach(function (id) {
+            deleted.delete(id);
             deleted.add(id);
             if (messages.has(id)) {
                 log.removeChild(messages.get(id));
@@ -172,39 +191,35 @@
         });
     }
 
-    function insertionIndex(order, incoming, index) {
-        var message = incoming[index];
+    function insertionIndex(order, message) {
         var pos = order.length;
-        if (message.timestampUsec != null) {
-            // Untimed rows are not a boundary for a delayed message.
-            for (var k = order.length - 1; k >= 0; k--) {
-                var time = messages.get(order[k]).timestampUsec;
-                if (time == null) continue;
-                if (time <= message.timestampUsec) break;
-                pos = k;
-            }
-        } else {
-            for (var j = index + 1; j < incoming.length; j++) {
-                if (messages.has(incoming[j].id)) {
-                    pos = order.indexOf(incoming[j].id);
-                    break;
-                }
-            }
+        // Untimed rows are not a boundary for a delayed message.
+        for (var k = order.length - 1; k >= 0; k--) {
+            var time = messages.get(order[k]).timestampUsec;
+            if (time == null) continue;
+            if (time <= message.timestampUsec) break;
+            pos = k;
         }
         return pos;
     }
 
+    function replaceMessages(replacements) {
+        (replacements || []).forEach(function (change) {
+            var previous = messages.get(change.targetId);
+            if (!previous) return;
+            var row = createRow(change.message);
+            row.timestampUsec = previous.timestampUsec;
+            row.authorId = row.authorId || previous.authorId;
+            previous.replaceWith(row);
+            messages.set(change.targetId, row);
+        });
+    }
+
     function mergeMessages(incoming) {
-        // IDs are opaque. Merge late arrivals by time, using shared rows as
-        // reference points when an upstream message lacks a timestamp.
         var order = Array.from(messages.keys());
         var reordered = false;
-        incoming.forEach(function (message, index) {
-            if (messages.has(message.id) || deleted.has(message.id)) return;
-            if (message.timestampUsec == null && trimmed.has(message.id)) return;
-
+        function insert(message, pos) {
             var row = createRow(message);
-            var pos = insertionIndex(order, incoming, index);
             messages.set(message.id, row);
             if (pos === order.length) log.appendChild(row);
             else {
@@ -212,7 +227,22 @@
                 reordered = true;
             }
             order.splice(pos, 0, message.id);
+        }
+
+        // Insert timed rows first so a delayed post can anchor an untimed notice.
+        incoming.forEach(function (message) {
+            if (message.timestampUsec == null || messages.has(message.id) || deleted.has(message.id)) return;
+            insert(message, insertionIndex(order, message));
         });
+        var next;
+        for (var i = incoming.length - 1; i >= 0; i--) {
+            var message = incoming[i];
+            if (!messages.has(message.id)) {
+                if (deleted.has(message.id) || trimmed.has(message.id)) continue;
+                insert(message, next == null ? order.length : order.indexOf(next));
+            }
+            next = message.id;
+        }
         if (reordered) messages = new Map(order.map(function (id) { return [id, messages.get(id)]; }));
     }
 
@@ -223,8 +253,9 @@
             messages.delete(oldest);
             log.removeChild(log.firstChild);
         }
-        // Bound the replay cache on long streams.
-        while (trimmed.size > MAX_TRIMMED_IDS) trimmed.delete(trimmed.values().next().value);
+        // Bound both replay caches after applying all moderation in this batch.
+        while (trimmed.size > MAX_REPLAY_IDS) trimmed.delete(trimmed.values().next().value);
+        while (deleted.size > MAX_REPLAY_IDS) deleted.delete(deleted.values().next().value);
     }
 
     function savePosition(changing) {
@@ -237,12 +268,13 @@
                 if (!anchors.length) {
                     var rect = row.getBoundingClientRect();
                     if (rect.bottom <= top) return;
-                    previousTop = rect.top;
+                    // A pin can move the whole log within the page.
+                    previousTop = rect.top - top;
                 }
                 anchors.push(id);
             });
         }
-        return { atBottom: atBottom, anchors: anchors, previousTop: previousTop, top: top };
+        return { atBottom: atBottom, anchors: anchors, previousTop: previousTop };
     }
 
     function restorePosition(position) {
@@ -256,10 +288,10 @@
                 // The first visible message was deleted. Show its successor.
                 var next = anchors.find(function (id) { return messages.has(id); });
                 anchor = messages.get(next);
-                previousTop = position.top;
+                previousTop = 0;
             }
             if (anchor) {
-                var offset = anchor.getBoundingClientRect().top - previousTop;
+                var offset = anchor.getBoundingClientRect().top - log.getBoundingClientRect().top - previousTop;
                 log.scrollTop += offset;
             }
         }
@@ -271,17 +303,13 @@
             return message.text.trim().length > 0 || eventLabel(message.kind);
         });
         var removed = collectRemovals(data);
-        var position = savePosition(removed.ids.length || incoming.length);
-        // Empty incremental batches mean silence. An empty fresh snapshot resets history.
-        var replace = !continuation && messages.size && (incoming.length || data.continuation) &&
-            !incoming.some(function (message) { return message.timestampUsec != null; });
-        if (replace) {
-            messages.clear();
-            log.textContent = '';
-        }
+        var position = savePosition(removed.ids.length || incoming.length || (data.replacements && data.replacements.length));
+        // A quiet reconnect is not evidence of a reset. Only a confirmed
+        // filter change replaces the existing history.
         removeMessages(removed.ids);
         updatePin(data.pins, removed.authors);
         mergeMessages(incoming);
+        replaceMessages(data.replacements);
         trimHistory();
         restorePosition(position);
     }
@@ -304,7 +332,7 @@
     function fail() {
         request = null;
         // Retry the same batch once before starting a fresh chat session.
-        if (retrying) continuation = null;
+        if (retrying && !pendingMode) continuation = null;
         retrying = false;
         status.textContent = status.dataset.error;
         retry.hidden = false;
@@ -328,8 +356,9 @@
 
     function chatUrl() {
         var url = '/api/v1/live_chat/' + encodeURIComponent(video_data.id);
-        if (continuation) url += '?continuation=' + encodeURIComponent(continuation);
-        else if (pendingMode || mode) url += '?mode=' + (pendingMode || mode);
+        if (pendingMode) url += '?mode=' + pendingMode;
+        else if (continuation) url += '?continuation=' + encodeURIComponent(continuation);
+        else if (mode) url += '?mode=' + mode;
 
         var region = new URLSearchParams(window.location.search).get('region');
         if (region && /^[a-z]{2}$/i.test(region)) url += (url.includes('?') ? '&' : '?') + 'region=' + region;
@@ -338,9 +367,9 @@
 
     // Keep the current history and pin until a replacement batch is available.
     function commitMode(data) {
-        var selected = data.mode === 'live' || data.mode === 'top' ? data.mode : pendingMode;
+        var selected = data.mode === 'live' || data.mode === 'top' ? data.mode : null;
         if (selected && selected !== mode) {
-            updatePin();
+            updatePin(null, null, true);
             messages.clear();
             trimmed.clear();
             log.textContent = '';
@@ -360,11 +389,26 @@
         if (request !== this) return;
         request = null;
         if (this.status === 404) return stopPolling();
+        if (this.status >= 400 && this.status < 500 && ![408, 425, 429].includes(this.status)) {
+            stopPolling();
+            status.textContent = status.dataset.error;
+            return;
+        }
         var data = this.response;
         if (this.status !== 200 || !data || !Array.isArray(data.messages)) return fail();
 
-        if (!continuation && filter) {
-            if (pendingMode && !data.continuation && !data.messages.length) return stopPolling();
+        if ((pendingMode || !continuation) && filter) {
+            var emptyEnd = !data.continuation && !data.messages.length;
+            if (pendingMode && emptyEnd && !continuation) return stopPolling();
+            if (pendingMode && (data.mode !== pendingMode || emptyEnd)) {
+                // Resume the original session when the requested filter is unavailable.
+                filter.value = mode;
+                pendingMode = null;
+                retrying = false;
+                retryDelay = 2000;
+                status.textContent = status.dataset.error;
+                return schedule(pollInterval);
+            }
             commitMode(data);
         }
         render(data);
@@ -389,11 +433,15 @@
             status.textContent = status.dataset.loading;
         }
 
-        if (!continuation) status.textContent = status.dataset.loading;
+        if (!continuation || pendingMode) status.textContent = status.dataset.loading;
         request = new XMLHttpRequest();
         request.open('GET', chatUrl());
         request.responseType = 'json';
-        request.timeout = 15000;
+        // Allow 5s checkout and two 10s connect + 10s read attempts per
+        // upstream call, plus queue and transport time. A filter may reload.
+        var calls = mode || pendingMode ? 3 : 2;
+        if (continuation && !pendingMode) calls = 1;
+        request.timeout = calls * 45000 + 5000;
         request.onerror = request.ontimeout = function () {
             if (request === this) fail();
         };
@@ -421,7 +469,6 @@
         clearTimeout(timer);
         if (request) request.abort();
         request = null;
-        continuation = null;
         ended = retrying = false;
         retry.hidden = true;
         nextPoll = 0;

@@ -11,12 +11,23 @@ module Invidious::LiveChatCache
   end
 
   private class Entry
+    getter deadline : Deadline
+
+    def initialize(@deadline)
+    end
+
     getter ready = ::Channel(Nil).new
     property result : (String | Exception)?
     property expires : ClockTime?
 
     def wait : String
-      @ready.receive?
+      unless @ready.closed?
+        select
+        when @ready.receive?
+        when timeout(@deadline.remaining)
+          raise IO::TimeoutError.new("Live chat fetch timed out")
+        end
+      end
       value = @result
       raise value if value.is_a?(Exception)
       value.as(String)
@@ -27,16 +38,56 @@ module Invidious::LiveChatCache
   {% if Time.has_constant?(:Instant) %}
     private alias ClockTime = Time::Instant
 
-    private def now
+    def now
       Time.instant
     end
   {% else %}
     private alias ClockTime = Time::Span
 
-    private def now
+    def now
       Time.monotonic
     end
   {% end %}
+
+  # All requests in a chat load, including pool retries, share one budget.
+  class Deadline
+    @limit : ClockTime
+
+    def initialize(budget : Time::Span)
+      @limit = Invidious::LiveChatCache.now + budget
+    end
+
+    def remaining
+      left = @limit - Invidious::LiveChatCache.now
+      raise IO::TimeoutError.new("Live chat fetch timed out") if left <= Time::Span.zero
+      left
+    end
+
+    # A slow response can keep the per-read timeout from ever expiring.
+    # Join the watchdog before the client is released back into the pool.
+    def watch(client)
+      remaining
+      stop = ::Channel(Nil).new
+      done = ::Channel(Nil).new
+      spawn do
+        begin
+          select
+          when stop.receive?
+          when timeout(remaining)
+            client.close
+          end
+        rescue IO::TimeoutError
+          client.close
+        ensure
+          done.close
+        end
+      end
+      -> {
+        stop.close
+        done.receive?
+      }
+    end
+  end
 
   @@lock = Mutex.new
   private alias Key = Tuple(String, String?, String?, String?)
@@ -59,13 +110,17 @@ module Invidious::LiveChatCache
     end
   end
 
-  def fetch(video_id : String, continuation : String?, mode : String?, region : String? = nil, & : -> String) : String
+  def fetch(video_id : String, continuation : String?, mode : String?, region : String? = nil, & : Deadline -> String) : String
     key = {video_id, continuation, mode, region}
     entry, owner = reserve(key)
     return entry.wait unless owner
 
     begin
-      body = with_slot { yield }
+      body = with_slot do
+        result = yield entry.deadline
+        entry.deadline.remaining
+        result
+      end
       entry.result = body
       body
     rescue ex
@@ -86,7 +141,8 @@ module Invidious::LiveChatCache
         existing
       elsif @@pending.size < MAX_ACTIVE + MAX_QUEUED
         owner = true
-        @@pending[key] = Entry.new
+        calls = key[1] ? 1 : key[2] ? 3 : 2
+        @@pending[key] = Entry.new(Deadline.new((45 * calls + 2).seconds))
       else
         raise Busy.new
       end

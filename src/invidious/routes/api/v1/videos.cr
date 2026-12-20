@@ -354,8 +354,8 @@ module Invidious::Routes::API::V1::Videos
     return Errors.error_json(400, "Invalid live chat region") if region && !REGIONS.includes?(region)
 
     begin
-      return Invidious::LiveChatCache.fetch(id, continuation, mode, region) do
-        Invidious::LiveChat.fetch(id, continuation, mode, region)
+      return Invidious::LiveChatCache.fetch(id, continuation, mode, region) do |deadline|
+        Invidious::LiveChat.fetch(id, continuation, mode, region, deadline)
       end
     rescue Invidious::LiveChatCache::Busy
       env.response.headers["Retry-After"] = "2"

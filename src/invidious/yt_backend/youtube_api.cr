@@ -435,22 +435,22 @@ module YoutubeAPI
   end
 
   # :ditto:
-  def next(data : Hash, *, client_config : ClientConfig? = nil)
+  def next(data : Hash, *, client_config : ClientConfig? = nil, deadline = nil)
     # JSON Request data, required by the API
     data2 = data.merge({
       "context" => self.make_context(client_config),
     })
 
-    return self._post_json("/youtubei/v1/next", data2, client_config)
+    return self._post_json("/youtubei/v1/next", data2, client_config, deadline)
   end
 
-  def get_live_chat(continuation : String, client_config : ClientConfig? = nil)
+  def get_live_chat(continuation : String, client_config : ClientConfig? = nil, deadline = nil)
     data = {
       "context"      => self.make_context(client_config),
       "continuation" => continuation,
     }
 
-    return self._post_json("/youtubei/v1/live_chat/get_live_chat", data, client_config)
+    return self._post_json("/youtubei/v1/live_chat/get_live_chat", data, client_config, deadline)
   end
 
   # Allow a NamedTuple to be passed, too.
@@ -584,6 +584,7 @@ module YoutubeAPI
     endpoint : String,
     data : Hash,
     client_config : ClientConfig?,
+    deadline = nil,
   ) : Hash(String, JSON::Any)
     # Use the default client config if nil is passed
     client_config ||= DEFAULT_CLIENT_CONFIG
@@ -618,6 +619,7 @@ module YoutubeAPI
 
     # Send the POST request
     body = YT_POOL.client() do |client|
+      stop_watch = deadline.try &.watch(client)
       client.post(url, headers: headers, body: data.to_json) do |response|
         if response.status_code != 200
           raise InfoException.new("Error: non 200 status code. Youtube API returned \
@@ -626,6 +628,8 @@ module YoutubeAPI
         end
         self._decompress(response.body_io, response.headers["Content-Encoding"]?)
       end
+    ensure
+      stop_watch.try &.call
     end
 
     # Convert result to Hash

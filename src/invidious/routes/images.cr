@@ -1,8 +1,19 @@
 module Invidious::Routes::Images
   # Avatars, banners and other large image assets.
   def self.ggpht(env)
-    url = env.request.path.lchop("/ggpht")
+    self.google_image(env, GGPHT_POOL, env.request.path.lchop("/ggpht"))
+  end
 
+  def self.lh3(env)
+    id = env.params.url["id"]
+    unless id.matches?(/\A[A-Za-z0-9_=-]+\z/)
+      env.response.status_code = 400
+      return
+    end
+    self.google_image(env, LH3_POOL, "/#{id}")
+  end
+
+  private def self.google_image(env, pool, url)
     headers = HTTP::Headers.new
 
     REQUEST_HEADERS_WHITELIST.each do |header|
@@ -12,7 +23,7 @@ module Invidious::Routes::Images
     end
 
     begin
-      GGPHT_POOL.client &.get(url, headers) do |resp|
+      pool.client &.get(url, headers) do |resp|
         return self.proxy_image(env, resp)
       end
     rescue

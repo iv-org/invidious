@@ -123,6 +123,7 @@ YT_POOL = YoutubeConnectionPool.new(URI.parse("https://www.youtube.com"), capaci
 # Image request pool
 
 GGPHT_POOL = YoutubeConnectionPool.new(URI.parse("https://yt3.ggpht.com"), capacity: CONFIG.pool_size)
+LH3_POOL   = YoutubeConnectionPool.new(URI.parse("https://lh3.googleusercontent.com"), capacity: CONFIG.pool_size)
 
 COMPANION_POOL = CompanionConnectionPool.new(
   capacity: CONFIG.pool_size
