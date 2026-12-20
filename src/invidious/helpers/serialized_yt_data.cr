@@ -27,12 +27,25 @@ struct SearchVideo
   @[DB::Field(ignore: true)]
   property concurrent_viewers : Int64? = nil
 
+  @[DB::Field(ignore: true)]
+  property waiting_viewers : Int64? = nil
+
   property description_html : String
   property length_seconds : Int32
   property premiere_timestamp : Time?
   property author_verified : Bool
   property author_thumbnail : String?
   property badges : VideoBadges
+
+  def view_count_text(locale : String?) : String?
+    if waiting = waiting_viewers
+      I18n.translate_count(locale, "generic_waiting_count", waiting, I18n::NumberFormatting::Short)
+    elsif watching = concurrent_viewers
+      I18n.translate_count(locale, "generic_watching_count", watching, I18n::NumberFormatting::Short)
+    elsif views_known
+      I18n.translate_count(locale, "generic_views_count", views, I18n::NumberFormatting::Short)
+    end
+  end
 
   def to_xml(auto_generated, query_params, xml : XML::Builder)
     query_params["v"] = self.id
@@ -122,7 +135,7 @@ struct SearchVideo
       json.field "descriptionHtml", self.description_html
 
       json.field "viewCount", self.views
-      json.field "viewCountText", I18n.translate_count(locale, "generic_views_count", self.views, I18n::NumberFormatting::Short)
+      json.field "viewCountText", view_count_text(locale) || ""
       json.field "published", self.published.to_unix
       json.field "publishedText", I18n.translate(locale, "`x` ago", recode_date(self.published, locale))
       json.field "lengthSeconds", self.length_seconds

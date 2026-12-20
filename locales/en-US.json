@@ -8,6 +8,8 @@
     "generic_channels_count_plural": "{{count}} channels",
     "generic_watching_count": "{{count}} watching",
     "generic_watching_count_plural": "{{count}} watching",
+    "generic_waiting_count": "{{count}} waiting",
+    "generic_waiting_count_plural": "{{count}} waiting",
     "generic_views_count": "{{count}} view",
     "generic_views_count_plural": "{{count}} views",
     "generic_videos_count": "{{count}} video",

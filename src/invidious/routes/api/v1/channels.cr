@@ -245,7 +245,10 @@ module Invidious::Routes::API::V1::Channels
     sort_by = env.params.query["sort_by"]?.try &.downcase || "newest"
     continuation = env.params.query["continuation"]?
 
-    if channel.is_age_gated
+    if channel.topic_videos && !channel.tabs.includes?("streams")
+      videos = [] of SearchVideo
+      next_continuation = nil
+    elsif channel.is_age_gated
       begin
         playlist = Invidious::Playlists::Playlists.get_playlist(channel.ucid.sub("UC", "UULV"))
         videos = Invidious::Playlists::Playlists.get_playlist_videos(playlist, offset: 0)

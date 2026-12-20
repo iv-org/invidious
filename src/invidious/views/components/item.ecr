@@ -206,11 +206,13 @@
                     <% end %>
                 </div>
 
-                <% if item.is_a?(SearchVideo) && item.concurrent_viewers %>
+                <% if item.is_a?(SearchVideo) %>
+                <% if count_text = item.view_count_text(locale) %>
                 <div class="flex-right">
-                    <p class="video-data" dir="auto"><%= I18n.translate_count(locale, "generic_watching_count", item.concurrent_viewers || 0, I18n::NumberFormatting::Short) %></p>
+                    <p class="video-data" dir="auto"><%= count_text %></p>
                 </div>
-                <% elsif item.responds_to?(:views) && item.views && (!item.is_a?(SearchVideo) || item.views_known) %>
+                <% end %>
+                <% elsif item.responds_to?(:views) && item.views %>
                 <div class="flex-right">
                     <p class="video-data" dir="auto"><%= I18n.translate_count(locale, "generic_views_count", item.views || 0, I18n::NumberFormatting::Short) %></p>
                 </div>

@@ -138,6 +138,8 @@ module Invidious::Channels::About
       if tabs
         # Get the name of the tabs available on this channel
         tab_names = tabs.compact_map do |entry|
+          # Movies & TV links to the storefront's Live page, not a channel tab.
+          next if entry.dig?("tabRenderer", "endpoint", "browseEndpoint", "browseId") == "FEstorefront"
           name = entry.dig?("tabRenderer", "title").try &.as_s?.try &.downcase
 
           # This is a small fix to not add extra code on the HTML side
@@ -256,6 +258,7 @@ module Invidious::Channels::About
 
     shelves = extract_tab_items(content)
     only_empty_shelves = !shelves.empty?
+    skipped = 0
     shelves.each do |section|
       cards = section.dig?("horizontalCardListRenderer", "cards") ||
               section.dig?("shelfRenderer", "content", "horizontalMovieListRenderer", "items") ||
@@ -279,7 +282,11 @@ module Invidious::Channels::About
           else
             item = parse_item(entry, author, ucid)
           end
-          videos << item if item.is_a?(SearchVideo)
+          if item.is_a?(SearchVideo)
+            videos << item
+          elsif entry["videoRenderer"]? || entry["lockupViewModel"]?
+            skipped += 1
+          end
           next
         end
 
@@ -290,7 +297,10 @@ module Invidious::Channels::About
           fields["shortBylineText"] = byline
         end
         item = parse_item(JSON::Any.new({"videoRenderer" => JSON::Any.new(fields)}), author, ucid)
-        next unless item.is_a?(SearchVideo)
+        unless item.is_a?(SearchVideo)
+          skipped += 1
+          next
+        end
 
         # Gaming cards combine the compact view count and upload date.
         if metadata = extract_text(fields["metadataText"]?)
@@ -306,6 +316,7 @@ module Invidious::Channels::About
         videos << item
       end
     end
+    LOGGER.debug("Skipped #{skipped} unreadable video cards on topic #{ucid}") if skipped > 0
     if videos.empty? && !only_empty_shelves
       raise InfoException.new("Could not read videos from this topic page.")
     end

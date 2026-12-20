@@ -94,12 +94,16 @@ private module Parsers
       # Concurrent viewers are not cumulative views. Preserve the numeric
       # API fallback, but distinguish a missing count from an explicit zero.
       count_text = extract_text(item_contents["viewCountText"]?)
-      if count_text && count_text.ends_with?(" watching")
-        watching = count_text.chomp(" watching").delete(',').to_i64?
-      elsif count_text == "No views"
+      if count_text == "No views"
         view_count = 0_i64
-      else
-        view_count = count_text.try &.gsub(/\D+/, "").to_i64?
+      elsif counts = count_text.try &.match(/\A(\d+(?:,\d{3})*|\d+(?:\.\d+)?[KMB]) (views?|watching|waiting)\z/)
+        number = counts[1].delete(',')
+        count = number.to_i64? || short_text_to_number(number)
+        case counts[2]
+        when "watching" then watching = count
+        when "waiting"  then waiting = count
+        else                 view_count = count
+        end
       end
       description_html = item_contents["descriptionSnippet"]?.try { |t| parse_content(t, video_id) } || ""
 
@@ -172,6 +176,7 @@ private module Parsers
       })
       video.views_known = !view_count.nil?
       video.concurrent_viewers = watching
+      video.waiting_viewers = waiting
       video
     end
 

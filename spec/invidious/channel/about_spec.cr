@@ -49,6 +49,18 @@ Spectator.describe Invidious::Channels::About do
       expect(channel.topic_videos.not_nil!.first.title).to eq("Match")
     end
 
+    it "does not treat the storefront Live link as a channel streams tab" do
+      content = {richGridRenderer: {contents: [] of String}}
+      home = {tabRenderer: {selected: true, title: "Home", content: content}}
+      live = {tabRenderer: {title: "Live", endpoint: {browseEndpoint: {browseId: "FEstorefront"}}}}
+      data = {
+        header:   {pageHeaderRenderer: {pageTitle: "Movies & TV"}},
+        contents: {twoColumnBrowseResultsRenderer: {tabs: [home, live]}},
+      }
+      channel = Invidious::Channels::About.parse_about_info("UCmovies", JSON.parse(data.to_json).as_h)
+      expect(channel.tabs).to eq(["home"])
+    end
+
     it "distinguishes an empty topic grid from an unsupported response" do
       data = JSON.parse(%({"header":{"pageHeaderRenderer":{"pageTitle":"News"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[]}}}}]}}})).as_h
       channel = Invidious::Channels::About.parse_about_info("UCnews", data)
@@ -105,6 +117,30 @@ Spectator.describe Invidious::Channels::About do
       expect(recovered.topic_videos.not_nil!.first.id).to eq("abcdefghijk")
       partial["metadata"]["channelMetadataRenderer"].as_h.delete("title")
       expect { Invidious::Channels::About.parse_about_info("UCmusic", partial) }.to raise_error(InfoException)
+    end
+
+    it "keeps waiting and watching audiences out of video views" do
+      waiting = {videoRenderer: {videoId: "aaaaaaaaaaa", viewCountText: {runs: [{text: "13"}, {text: " waiting"}]}}}
+      video = parse_item(JSON.parse(waiting.to_json), "Live", "UClive").as(SearchVideo)
+      expect(video.waiting_viewers).to eq(13)
+      expect(video.concurrent_viewers).to be_nil
+      expect(video.views_known).to be_false
+      expect(video.views).to eq(0)
+
+      [
+        {"1 waiting", 1, nil, nil},
+        {"1.2K watching", nil, 1200, nil},
+        {"1 view", nil, nil, 1},
+        {"No views", nil, nil, 0},
+        {"12 likes", nil, nil, nil},
+      ].each do |text, waiting_count, watching_count, views|
+        card = {videoRenderer: {videoId: "bbbbbbbbbbb", viewCountText: {simpleText: text}}}
+        item = parse_item(JSON.parse(card.to_json), "Live", "UClive").as(SearchVideo)
+        expect(item.waiting_viewers).to eq(waiting_count)
+        expect(item.concurrent_viewers).to eq(watching_count)
+        expect(item.views_known).to eq(!views.nil?)
+        expect(item.views).to eq(views || 0)
+      end
     end
 
     it "distinguishes zero views from a live audience and unavailable counts" do
