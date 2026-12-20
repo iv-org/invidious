@@ -429,6 +429,152 @@ p.video-data   { margin: 0; font-weight: bold; font-size: 80%; }
 }
 
 
+/* Live chat */
+.live-layout > #live-chat {
+  margin: 1em;
+}
+
+@media (min-width: 64em) {
+  .live-layout:has(> #live-chat[open]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(20em, 28%, 28em);
+    align-items: start;
+  }
+
+  .live-layout > #live-chat[open] {
+    margin-block-start: 0;
+    margin-inline-start: 0;
+  }
+}
+
+#live-chat-mode {
+  margin: 0 1em 0.75em;
+  max-width: calc(100% - 2em);
+  padding: 0.25em;
+  font: inherit;
+}
+
+#live-chat {
+  container-type: inline-size;
+  margin-bottom: 1em;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  border-radius: 0.5em;
+}
+
+#live-chat summary {
+  display: list-item;
+  cursor: pointer;
+  font-weight: bold;
+  padding: 0.75em 1em;
+}
+
+#live-chat-log:not(:empty) {
+  /* The chat maintains its own reading position during reflow. */
+  overflow-anchor: none;
+  height: 18em;
+  max-height: 40vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  border-top: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+#live-chat-log > div {
+  padding: 0.3em 1em;
+  box-sizing: border-box;
+  max-height: 75%;
+  /* Clip combining marks to their own row and let long posts scroll. */
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Allow even runs of ideographic spaces in display names to wrap. */
+#live-chat-log > div > b {
+  white-space: break-spaces;
+}
+
+#live-chat-log > div > bdi {
+  white-space: pre-wrap;
+}
+
+/* Leave more space for text when only a few characters fit per line. */
+@container (max-width: 12em) {
+  #live-chat-log:not(:empty) {
+    max-height: 60vh;
+  }
+
+  #live-chat-log > div {
+    padding-inline: 0.25em;
+  }
+}
+
+#live-chat-log > div:nth-child(even) {
+  background-color: rgba(128, 128, 128, 0.08);
+}
+
+#live-chat-log > div.chat-event {
+  --chat-color: #38a169;
+  border-inline-start: 0.25em solid var(--chat-color);
+  background-color: color-mix(in srgb, var(--chat-color) 14%, transparent);
+}
+
+#live-chat .chat-pin {
+  max-height: 5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 0.4em;
+  border-inline-start: 0.25em solid currentColor;
+}
+
+/* Keep the image label selectable without adding it to the line width. */
+#live-chat-log .chat-alt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#live-chat-log .chat-emoji,
+#live-chat-log .chat-sticker {
+  /* Keep broken-image alt text within the image box until onerror runs. */
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: middle;
+  width: 1.35em;
+  height: 1.35em;
+  object-fit: contain;
+}
+
+#live-chat-log .chat-sticker {
+  width: 3em;
+  height: 3em;
+  max-width: 100%;
+}
+
+#live-chat [role="status"]:not(:empty),
+#live-chat button {
+  margin: 0 1em 0.75em;
+}
+
+#live-chat button[hidden] {
+  display: none;
+}
+
+#live-chat button:hover,
+#live-chat button:focus {
+  background: #005a80 !important;
+  color: #fff !important;
+}
+
+#live-chat button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+
 /*
  * Comments & community posts
  */

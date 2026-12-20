@@ -78,10 +78,36 @@ we're going to need to do it here in order to allow for translations.
 </script>
 
 <% unplayable_reason = video.unplayable_reason %>
+<% show_live_chat = video.live_now && !nojs && !unplayable_reason && !CONFIG.disable_abusable_api %>
 <% if unplayable_reason.nil? %>
+<% if show_live_chat %>
+<div class="live-layout">
+<% end %>
 <div id="player-container" class="h-box">
     <%= rendered "components/player" %>
 </div>
+<% if show_live_chat %>
+    <details id="live-chat" hidden>
+        <summary id="live-chat-title"><%= HTML.escape(I18n.translate(locale, "live_chat_title")) %></summary>
+        <select id="live-chat-mode" aria-label="<%= HTML.escape(I18n.translate(locale, "live_chat_mode")) %>" hidden>
+            <option value="top"><%= HTML.escape(I18n.translate(locale, "live_chat_top")) %></option>
+            <option value="live"><%= HTML.escape(I18n.translate(locale, "live_chat_all")) %></option>
+        </select>
+        <div id="live-chat-log" role="log" aria-labelledby="live-chat-title" tabindex="0"></div>
+        <div role="status"
+             data-paid="<%= HTML.escape(I18n.translate(locale, "live_chat_paid")) %>"
+             data-sticker="<%= HTML.escape(I18n.translate(locale, "live_chat_sticker")) %>"
+             data-pinned="<%= HTML.escape(I18n.translate(locale, "live_chat_pinned")) %>"
+             data-membership="<%= HTML.escape(I18n.translate(locale, "live_chat_membership")) %>"
+             data-loading="<%= HTML.escape(I18n.translate(locale, "live_chat_loading")) %>"
+             data-waiting="<%= HTML.escape(I18n.translate(locale, "live_chat_waiting")) %>"
+             data-ended="<%= HTML.escape(I18n.translate(locale, "live_chat_ended")) %>"
+             data-unavailable="<%= HTML.escape(I18n.translate(locale, "live_chat_unavailable")) %>"
+             data-error="<%= HTML.escape(I18n.translate(locale, "live_chat_error")) %>"></div>
+        <button type="button" class="pure-button pure-button-secondary" hidden><%= HTML.escape(I18n.translate(locale, "live_chat_retry")) %></button>
+    </details>
+</div>
+<% end %>
 <% end %>
 
 <div class="h-box">
@@ -409,3 +435,6 @@ we're going to need to do it here in order to allow for translations.
 </div>
 <script src="/js/comments.js?v=<%= ASSET_COMMIT %>"></script>
 <script src="/js/watch.js?v=<%= ASSET_COMMIT %>"></script>
+<% if show_live_chat %>
+<script src="/js/live_chat.js?v=<%= ASSET_COMMIT %>"></script>
+<% end %>

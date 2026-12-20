@@ -333,6 +333,38 @@ module Invidious::Routes::API::V1::Videos
     end
   end
 
+  def self.live_chat(env)
+    env.response.content_type = "application/json"
+    env.response.headers["Cache-Control"] = "no-store"
+
+    id = env.params.url["id"]
+    return Errors.error_json(400, InvalidVideoID.new(id)) unless validate_video_id(id)
+
+    continuation = env.params.query["continuation"]?
+    if continuation && (continuation.empty? || continuation.bytesize > 8192)
+      return Errors.error_json(400, "Invalid live chat continuation")
+    end
+
+    mode = env.params.query["mode"]?
+    if mode && mode != "top" && mode != "live"
+      return Errors.error_json(400, "Invalid live chat mode")
+    end
+
+    region = env.params.query["region"]?.try(&.upcase)
+    return Errors.error_json(400, "Invalid live chat region") if region && !REGIONS.includes?(region)
+
+    begin
+      return Invidious::LiveChatCache.fetch(id, continuation, mode, region) do
+        Invidious::LiveChat.fetch(id, continuation, mode, region)
+      end
+    rescue Invidious::LiveChatCache::Busy
+      env.response.headers["Retry-After"] = "2"
+      return Errors.error_json(503, "Live chat busy, please retry")
+    rescue
+      return Errors.error_json(502, "Could not load live chat")
+    end
+  end
+
   def self.comments(env)
     locale = env.get("preferences").as(Preferences).locale
     region = env.params.query["region"]?

@@ -661,7 +661,7 @@ function toggle_caption_opacity() {
 }
 
 addEventListener('keydown', function (e) {
-    if (e.target.tagName.toLowerCase() === 'input') {
+    if (e.target.tagName.toLowerCase() === 'input' || e.target.closest('#live-chat')) {
         // Ignore input when focus is on certain elements, e.g. form fields.
         return;
     }

@@ -444,6 +444,15 @@ module YoutubeAPI
     return self._post_json("/youtubei/v1/next", data2, client_config)
   end
 
+  def get_live_chat(continuation : String, client_config : ClientConfig? = nil)
+    data = {
+      "context"      => self.make_context(client_config),
+      "continuation" => continuation,
+    }
+
+    return self._post_json("/youtubei/v1/live_chat/get_live_chat", data, client_config)
+  end
+
   # Allow a NamedTuple to be passed, too.
   def next(data : NamedTuple, *, client_config : ClientConfig? = nil)
     return self.next(data.to_h, client_config: client_config)
