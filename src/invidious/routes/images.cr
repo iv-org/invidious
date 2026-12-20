@@ -22,11 +22,14 @@ module Invidious::Routes::Images
       end
     end
 
+    # proxy_image replaces this status once the upstream sends headers.
+    env.response.status_code = 502
     begin
       pool.client &.get(url, headers) do |resp|
         return self.proxy_image(env, resp)
       end
     rescue
+      nil
     end
   end
 

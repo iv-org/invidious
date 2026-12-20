@@ -120,6 +120,9 @@ SOFTWARE = {
 
 YT_POOL = YoutubeConnectionPool.new(URI.parse("https://www.youtube.com"), capacity: CONFIG.pool_size)
 
+# Chat polls must never exhaust the connections used by watch and search.
+CHAT_POOL = YoutubeConnectionPool.new(YT_POOL.url, capacity: CONFIG.pool_size)
+
 # Image request pool
 
 GGPHT_POOL = YoutubeConnectionPool.new(URI.parse("https://yt3.ggpht.com"), capacity: CONFIG.pool_size)

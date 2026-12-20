@@ -23,7 +23,7 @@
     var wasAvailable = false;
     var continuation, timer, request;
     var ended = false;
-    var retrying = false;
+    var nativeFullscreen;
     var following = true;
     var reading;
 
@@ -71,7 +71,7 @@
 
     function appendPart(text, part, sticker) {
         // Use only Invidious image proxy paths and keep the text available offline.
-        if (!part.image || !/^\/ggpht\/(?:(?:ytc|lh3)\/)?[A-Za-z0-9_=-]+$/.test(part.image)) {
+        if (!part.image || !/^\/(?:ggpht\/(?:ytc\/)?|live_chat_image\/)[A-Za-z0-9_=-]+$/.test(part.image)) {
             text.appendChild(document.createTextNode(part.text));
             return;
         }
@@ -99,7 +99,7 @@
         text.appendChild(fallback);
     }
 
-    function updatePin(changes, cleared, reset) {
+    function updatePin(changes, cleared, reset, replacements) {
         var previous = pin;
         if (reset || (pin && cleared && cleared.has(pin.message.authorId))) pin = null;
         (changes || []).forEach(function (change) {
@@ -107,6 +107,14 @@
             else if (pin && pin.actionId === change.actionId) pin = null;
         });
         if (pin && deleted.has(pin.message.id)) pin = null;
+        // The pinned post may already be outside the visible history.
+        (replacements || []).forEach(function (change) {
+            if (!pin || change.targetId !== pin.message.id) return;
+            var edited = Object.assign({}, pin.message, change.message);
+            edited.id = change.targetId;
+            edited.authorId = edited.authorId || pin.message.authorId;
+            pin = { actionId: pin.actionId, message: edited };
+        });
         if (previous === pin) return;
         if (banner) banner.remove();
         if (!pin) return;
@@ -210,7 +218,15 @@
             var row = createRow(change.message);
             row.timestampUsec = previous.timestampUsec;
             row.authorId = row.authorId || previous.authorId;
+            var focused = document.activeElement === previous;
+            var offset = previous.scrollTop;
             previous.replaceWith(row);
+            if (reading === previous) reading = row;
+            if (offset) row.scrollTop = offset;
+            if (focused) {
+                updateFocus(row);
+                (row.tabIndex === 0 ? row : log).focus({ preventScroll: true });
+            }
             messages.set(change.targetId, row);
         });
     }
@@ -231,7 +247,7 @@
 
         // Insert timed rows first so a delayed post can anchor an untimed notice.
         incoming.forEach(function (message) {
-            if (message.timestampUsec == null || messages.has(message.id) || deleted.has(message.id)) return;
+            if (message.timestampUsec == null || messages.has(message.id) || deleted.has(message.id) || trimmed.has(message.id)) return;
             insert(message, insertionIndex(order, message));
         });
         var next;
@@ -293,21 +309,25 @@
             if (anchor) {
                 var offset = anchor.getBoundingClientRect().top - log.getBoundingClientRect().top - previousTop;
                 log.scrollTop += offset;
-            }
+            } else log.scrollTop = 0;
         }
     }
 
     // Apply one API batch. Capture the viewport before any DOM changes.
-    function render(data) {
+    function render(data, fresh) {
+        var seen = new Set();
         var incoming = data.messages.filter(function (message) {
-            return message.text.trim().length > 0 || eventLabel(message.kind);
+            // Keep the first occurrence before inserting notices in reverse order.
+            if (seen.has(message.id) || (!message.text.trim() && !eventLabel(message.kind))) return false;
+            seen.add(message.id);
+            return true;
         });
         var removed = collectRemovals(data);
         var position = savePosition(removed.ids.length || incoming.length || (data.replacements && data.replacements.length));
         // A quiet reconnect is not evidence of a reset. Only a confirmed
         // filter change replaces the existing history.
         removeMessages(removed.ids);
-        updatePin(data.pins, removed.authors);
+        updatePin(data.pins, removed.authors, fresh, data.replacements);
         mergeMessages(incoming);
         replaceMessages(data.replacements);
         trimHistory();
@@ -321,7 +341,8 @@
 
     function paused() {
         var full = document.fullscreenElement;
-        return !chat.open || document.hidden || (full && !full.contains(chat));
+        return !chat.open || document.hidden || (nativeFullscreen && nativeFullscreen.isConnected) ||
+            (full && !full.contains(chat));
     }
 
     function schedule(delay) {
@@ -331,27 +352,28 @@
 
     function fail() {
         request = null;
-        // Retry the same batch once before starting a fresh chat session.
-        if (retrying && !pendingMode) continuation = null;
-        retrying = false;
+        // Transport failures and overload say nothing about the cursor's validity.
         status.textContent = status.dataset.error;
         retry.hidden = false;
         schedule(retryDelay);
         retryDelay = Math.min(60000, retryDelay * 2);
     }
 
-    function stopPolling() {
+    function stopPolling(recheck) {
         if (pendingMode) {
             filter.value = mode;
             pendingMode = null;
         }
         ended = true;
         continuation = null;
-        retrying = false;
         retryDelay = 2000;
         nextPoll = 0;
         status.textContent = wasAvailable ? status.dataset.ended : status.dataset.unavailable;
         retry.hidden = false;
+        if (recheck && !wasAvailable) {
+            ended = false;
+            schedule(60000);
+        }
     }
 
     function chatUrl() {
@@ -388,7 +410,7 @@
         // A cancelled request can finish after a mode change.
         if (request !== this) return;
         request = null;
-        if (this.status === 404) return stopPolling();
+        if (this.status === 404) return stopPolling(true);
         if (this.status >= 400 && this.status < 500 && ![408, 425, 429].includes(this.status)) {
             stopPolling();
             status.textContent = status.dataset.error;
@@ -399,24 +421,24 @@
 
         if ((pendingMode || !continuation) && filter) {
             var emptyEnd = !data.continuation && !data.messages.length;
+            // A rejected filter may still carry final moderation events.
+            if (pendingMode && emptyEnd) render(data);
             if (pendingMode && emptyEnd && !continuation) return stopPolling();
             if (pendingMode && (data.mode !== pendingMode || emptyEnd)) {
                 // Resume the original session when the requested filter is unavailable.
                 filter.value = mode;
                 pendingMode = null;
-                retrying = false;
                 retryDelay = 2000;
                 status.textContent = status.dataset.error;
                 return schedule(pollInterval);
             }
             commitMode(data);
         }
-        render(data);
-        retrying = false;
+        render(data, !continuation && !!(data.continuation || data.messages.length));
         retryDelay = 2000;
         continuation = data.continuation;
         wasAvailable = wasAvailable || !!continuation || data.messages.length > 0;
-        if (!continuation) return stopPolling();
+        if (!continuation) return stopPolling(true);
         status.textContent = messages.size ? '' : status.dataset.waiting;
         pollInterval = helpers.clamp(data.timeoutMs || 5000, 1000, 60000);
         schedule(pollInterval);
@@ -429,7 +451,6 @@
         nextPoll = now() + pollInterval;
         if (!retry.hidden) {
             retry.hidden = true;
-            retrying = true;
             status.textContent = status.dataset.loading;
         }
 
@@ -469,7 +490,7 @@
         clearTimeout(timer);
         if (request) request.abort();
         request = null;
-        ended = retrying = false;
+        ended = false;
         retry.hidden = true;
         nextPoll = 0;
         retryDelay = 2000;
@@ -483,11 +504,23 @@
     });
     chat.addEventListener('toggle', function () {
         // Recheck initially unavailable chats, but keep ended history offline.
-        if (!wasAvailable && chat.open) ended = false;
+        if (!wasAvailable && chat.open && !retry.hidden && status.textContent === status.dataset.unavailable) {
+            ended = false;
+            nextPoll = 0;
+        }
         update();
     });
     document.addEventListener('visibilitychange', update);
     document.addEventListener('fullscreenchange', update);
+    // Capture native iOS video events even for a dynamically inserted SABR player.
+    document.addEventListener('webkitbeginfullscreen', function (event) {
+        nativeFullscreen = event.target;
+        update();
+    }, true);
+    document.addEventListener('webkitendfullscreen', function () {
+        nativeFullscreen = null;
+        update();
+    }, true);
     chat.hidden = false;
     if (chat.open) poll();
 })();

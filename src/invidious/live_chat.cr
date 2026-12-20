@@ -60,6 +60,15 @@ module Invidious::LiveChat
     return {token, selected, tokens}
   end
 
+  # Edits can omit fields used for moderation and chronological ordering.
+  private def edited_message(original : Message, updated : Message) : Message
+    updated.merge({
+      author:        updated[:author].presence || original[:author],
+      authorId:      updated[:authorId].presence || original[:authorId],
+      timestampUsec: updated[:timestampUsec] || original[:timestampUsec],
+    })
+  end
+
   # nil means chat was unavailable on the watch page. An incomplete poll must retry.
   def parse(data : Hash(String, JSON::Any)?)
     chat = data.try &.dig?("continuationContents", "liveChatContinuation")
@@ -81,10 +90,16 @@ module Invidious::LiveChat
         next if !target || target.blank?
         # Preserve the original row identity for later moderation actions.
         if updated = replacement["replacementItem"]?.try { |contents| parse_item(contents, target) }
-          replacements << {targetId: target, message: updated}
           if index = messages.index { |post| post[:id] == target }
+            updated = edited_message(messages[index], updated)
             messages[index] = updated
           end
+          pins.each_with_index do |pin, i|
+            original = pin[:message]
+            next unless original && original[:id] == target
+            pins[i] = pin.merge({message: edited_message(original, updated)})
+          end
+          replacements << {targetId: target, message: updated}
         end
       elsif banner = action.dig?("addBannerToLiveChatCommand", "bannerRenderer", "liveChatBannerRenderer")
         next unless banner["bannerType"]? == "LIVE_CHAT_BANNER_TYPE_PINNED_MESSAGE"
@@ -116,7 +131,7 @@ module Invidious::LiveChat
 
     # Return the entire upstream batch. The viewer applies its own limit after
     # merging overlapping messages and processing deletions.
-    return {messages: messages, replacements: replacements, removedIds: removed_ids, clearedAuthors: cleared_authors, pins: pins}.merge(poll_params(chat))
+    return {messages: messages, replacements: replacements, removedIds: removed_ids.uniq!, clearedAuthors: cleared_authors, pins: pins}.merge(poll_params(chat))
   end
 
   private def poll_params(chat : JSON::Any?)

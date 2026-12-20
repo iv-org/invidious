@@ -618,7 +618,8 @@ module YoutubeAPI
     LOGGER.trace("YoutubeAPI: POST data: #{data}")
 
     # Send the POST request
-    body = YT_POOL.client() do |client|
+    pool = deadline ? CHAT_POOL : YT_POOL
+    body = pool.client do |client|
       stop_watch = deadline.try &.watch(client)
       client.post(url, headers: headers, body: data.to_json) do |response|
         if response.status_code != 200

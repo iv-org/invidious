@@ -53,6 +53,27 @@ Spectator.describe Invidious::LiveChat do
   end
 
   describe ".parse" do
+    it "keeps the original author and timestamp when clearing an edited pinned post" do
+      data = JSON.parse(<<-JSON).as_h
+        {"continuationContents":{"liveChatContinuation":{"actions":[
+          {"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"id":"a","authorName":{"simpleText":"Ann"},"authorExternalChannelId":"channel","timestampUsec":"123","message":{"simpleText":"old"}}}}},
+          {"addBannerToLiveChatCommand":{"bannerRenderer":{"liveChatBannerRenderer":{"bannerType":"LIVE_CHAT_BANNER_TYPE_PINNED_MESSAGE","actionId":"p","contents":{"liveChatTextMessageRenderer":{"id":"a","message":{"simpleText":"old"}}}}}}},
+          {"replaceChatItemAction":{"targetItemId":"a","replacementItem":{"liveChatTextMessageRenderer":{"message":{"simpleText":"updated"}}}}},
+          {"markChatItemsByAuthorAsDeletedAction":{"externalChannelId":"channel"}},
+          {"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"id":"b","authorExternalChannelId":"channel","message":{"simpleText":"later"}}}}}
+        ]}}}
+        JSON
+      result = Invidious::LiveChat.parse(data)
+      edited = result[:messages].first
+      expect(edited[:text]).to eq("updated")
+      expect(edited[:author]).to eq("Ann")
+      expect(edited[:authorId]).to eq("channel")
+      expect(edited[:timestampUsec]).to eq(123_i64)
+      expect(result[:pins].first[:message]).to eq(edited)
+      expect(result[:replacements].first[:message]).to eq(edited)
+      expect(result[:removedIds]).to eq(["a"])
+    end
+
     it "replaces earlier rows and keeps the original target ID for moderation" do
       data = JSON.parse(<<-JSON).as_h
         {"continuationContents":{"liveChatContinuation":{"actions":[
@@ -197,7 +218,7 @@ Spectator.describe Invidious::LiveChat do
       expect(items.map { |m| m[:kind] }).to eq(["paid", "sticker", "membership", "text"])
       expect(items[0][:purchaseAmountText]).to eq("¥500")
       expect(items[0][:color]).to eq(4278248959_i64)
-      expect(items[1][:parts].first).to eq({text: "OK", image: "/ggpht/lh3/icon=s80"})
+      expect(items[1][:parts].first).to eq({text: "OK", image: "/live_chat_image/icon=s80"})
       expect(items[2][:text]).to eq("Welcome!")
       expect(items[3][:text]).to eq(":a::b:")
       expect(items[3][:parts].map { |p| p[:image] }).to eq(["/ggpht/a", nil])

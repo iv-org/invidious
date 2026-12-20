@@ -2,6 +2,26 @@ require "spectator"
 require "../../src/invidious/live_chat_cache"
 
 Spectator.describe Invidious::LiveChatCache do
+  it "times out the owner before a stalled connection can expose its socket" do
+    deadline = Invidious::LiveChatCache::Deadline.new(50.milliseconds)
+    release = ::Channel(Nil).new
+    stopped = ::Channel(Nil).new
+    begin
+      expect do
+        deadline.run do
+          release.receive?
+          stopped.close
+          "late response"
+        end
+      end.to raise_error(IO::TimeoutError)
+      expect(stopped.closed?).to be_false
+    ensure
+      release.close
+    end
+    Fiber.yield
+    expect(stopped.closed?).to be_true
+  end
+
   it "closes a slow upstream without closing a client returned to the pool" do
     deadline = Invidious::LiveChatCache::Deadline.new(50.milliseconds)
     released = IO::Memory.new

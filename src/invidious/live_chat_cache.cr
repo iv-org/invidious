@@ -52,6 +52,7 @@ module Invidious::LiveChatCache
   # All requests in a chat load, including pool retries, share one budget.
   class Deadline
     @limit : ClockTime
+    @@workers = ::Channel(Nil).new(MAX_ACTIVE)
 
     def initialize(budget : Time::Span)
       @limit = Invidious::LiveChatCache.now + budget
@@ -61,6 +62,39 @@ module Invidious::LiveChatCache
       left = @limit - Invidious::LiveChatCache.now
       raise IO::TimeoutError.new("Live chat fetch timed out") if left <= Time::Span.zero
       left
+    end
+
+    # Checkout, proxy and TLS setup can block before there is a socket to
+    # close. Release the owner on time, but count late workers until they exit.
+    def run(&block : Deadline -> String) : String
+      remaining
+      select
+      when @@workers.send(nil)
+      else
+        raise Busy.new
+      end
+
+      result = ::Channel(String | Exception).new(1)
+      spawn do
+        begin
+          remaining
+          value = block.call(self)
+        rescue ex
+          value = ex
+        ensure
+          @@workers.receive
+        end
+        result.send(value)
+      end
+
+      select
+      when outcome = result.receive
+        remaining
+        raise outcome if outcome.is_a?(Exception)
+        outcome
+      when timeout(remaining)
+        raise IO::TimeoutError.new("Live chat fetch timed out")
+      end
     end
 
     # A slow response can keep the per-read timeout from ever expiring.
@@ -110,17 +144,13 @@ module Invidious::LiveChatCache
     end
   end
 
-  def fetch(video_id : String, continuation : String?, mode : String?, region : String? = nil, & : Deadline -> String) : String
+  def fetch(video_id : String, continuation : String?, mode : String?, region : String? = nil, &block : Deadline -> String) : String
     key = {video_id, continuation, mode, region}
     entry, owner = reserve(key)
     return entry.wait unless owner
 
     begin
-      body = with_slot do
-        result = yield entry.deadline
-        entry.deadline.remaining
-        result
-      end
+      body = with_slot { entry.deadline.run(&block) }
       entry.result = body
       body
     rescue ex

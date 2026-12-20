@@ -84,7 +84,7 @@ module Invidious::LiveChat
     url = image.try(&.["thumbnails"]?).try(&.as_a?).try(&.last?).try(&.["url"]?).try(&.as_s?)
     return unless url
     if match = url.match(%r{\A(?:https:)?//(yt3\.ggpht\.com|lh3\.googleusercontent\.com)/([A-Za-z0-9_=-]+)\z})
-      match[1] == "lh3.googleusercontent.com" ? "/ggpht/lh3/#{match[2]}" : "/ggpht/#{match[2]}"
+      match[1] == "lh3.googleusercontent.com" ? "/live_chat_image/#{match[2]}" : "/ggpht/#{match[2]}"
     end
   end
 

@@ -225,7 +225,8 @@ module Invidious::Routing
   def register_image_routes
     get "/ggpht/:id", Routes::Images, :ggpht
     get "/ggpht/ytc/:id", Routes::Images, :ggpht
-    get "/ggpht/lh3/:id", Routes::Images, :lh3
+    # Deployments may forward the entire /ggpht/ prefix to a separate proxy.
+    get "/live_chat_image/:id", Routes::Images, :lh3
     options "/sb/:authority/:id/:storyboard/:index", Routes::Images, :options_storyboard
     get "/sb/:authority/:id/:storyboard/:index", Routes::Images, :get_storyboard
     get "/s_p/:id/:name", Routes::Images, :s_p_image
