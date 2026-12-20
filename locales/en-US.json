@@ -6,6 +6,8 @@
     "The Popular feed has been disabled by the administrator.": "The Popular feed has been disabled by the administrator.",
     "generic_channels_count": "{{count}} channel",
     "generic_channels_count_plural": "{{count}} channels",
+    "generic_watching_count": "{{count}} watching",
+    "generic_watching_count_plural": "{{count}} watching",
     "generic_views_count": "{{count}} view",
     "generic_views_count_plural": "{{count}} views",
     "generic_videos_count": "{{count}} video",

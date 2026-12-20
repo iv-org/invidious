@@ -20,6 +20,13 @@ struct SearchVideo
   property ucid : String
   property published : Time
   property views : Int64
+
+  @[DB::Field(ignore: true)]
+  property views_known : Bool = true
+
+  @[DB::Field(ignore: true)]
+  property concurrent_viewers : Int64? = nil
+
   property description_html : String
   property length_seconds : Int32
   property premiere_timestamp : Time?

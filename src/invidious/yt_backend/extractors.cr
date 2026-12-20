@@ -89,18 +89,18 @@ private module Parsers
 
       author_verified = has_verified_badge?(item_contents["ownerBadges"]?)
 
-      # For live videos (and possibly recently premiered videos) there is no published information.
-      # Instead, in its place is the amount of people currently watching. This behavior should be replicated
-      # on Invidious once all features of livestreams are supported. On an unrelated note, defaulting to the current
-      # time for publishing isn't a good idea.
       published = item_contents.dig?("publishedTimeText", "simpleText").try { |t| decode_date(t.as_s) } || Time.local
 
-      # Typically views are stored under a "simpleText" in the "viewCountText". However, for
-      # livestreams and premiered it is stored under a "runs" array: [{"text":123}, {"text": "watching"}]
-      # When view count is disabled the "viewCountText" is not present on InnerTube data.
-      # TODO change default value to nil and typical encoding type to tuple storing type (watchers, views, etc)
-      # and count
-      view_count = item_contents.dig?("viewCountText", "simpleText").try &.as_s.gsub(/\D+/, "").to_i64? || 0_i64
+      # Concurrent viewers are not cumulative views. Preserve the numeric
+      # API fallback, but distinguish a missing count from an explicit zero.
+      count_text = extract_text(item_contents["viewCountText"]?)
+      if count_text && count_text.ends_with?(" watching")
+        watching = count_text.chomp(" watching").delete(',').to_i64?
+      elsif count_text == "No views"
+        view_count = 0_i64
+      else
+        view_count = count_text.try &.gsub(/\D+/, "").to_i64?
+      end
       description_html = item_contents["descriptionSnippet"]?.try { |t| parse_content(t, video_id) } || ""
 
       # The length information generally exist in "lengthText". However, the info can sometimes
@@ -156,13 +156,13 @@ private module Parsers
         end
       end
 
-      SearchVideo.new({
+      video = SearchVideo.new({
         title:              title,
         id:                 video_id,
         author:             author,
         ucid:               author_id,
         published:          published,
-        views:              view_count,
+        views:              view_count || 0_i64,
         description_html:   description_html,
         length_seconds:     length_seconds,
         premiere_timestamp: premiere_timestamp,
@@ -170,6 +170,9 @@ private module Parsers
         author_thumbnail:   author_thumbnail,
         badges:             badges,
       })
+      video.views_known = !view_count.nil?
+      video.concurrent_viewers = watching
+      video
     end
 
     def self.parser_name
@@ -730,7 +733,7 @@ private module Parsers
                 .try &.dig("text", "content").as_s
             end
             if published.nil?
-              published = metadata_parts.try &.find { |item| item["icon"]?.nil? && item.dig?("text", "content").try &.as_s.includes?("ago") }
+              published = metadata_parts.try &.find { |item| item["icon"]?.nil? && item.dig?("text", "content").try &.as_s.ends_with?(" ago") }
                 .try { |item| decode_date(item.dig("text", "content").as_s) }
             end
             if premiere_timestamp.nil?
@@ -748,7 +751,7 @@ private module Parsers
 
         length_seconds = decode_length_seconds(length) if length
 
-        return SearchVideo.new({
+        video = SearchVideo.new({
           title:              title,
           id:                 video_id,
           author:             author_fallback.name,
@@ -762,6 +765,8 @@ private module Parsers
           author_thumbnail:   nil,
           badges:             VideoBadges::None,
         })
+        video.views_known = !view_count_text.nil?
+        return video
         # If it's a playlist, it's content_type would be "LOCKUP_CONTENT_TYPE_PLAYLIST"
         # If it's a podcast, it's content_type would be "LOCKUP_CONTENT_TYPE_PODCAST"
         # Playlist and Podcasts structures are quite similar, so we can use the same logic
@@ -1042,8 +1047,11 @@ private module Extractors
     end
 
     private def self.extract(target)
+      extract_content(extract_selected_tab(target["tabs"])["content"])
+    end
+
+    def self.extract_content(content)
       raw_items = [] of JSON::Any
-      content = extract_selected_tab(target["tabs"])["content"]
 
       if section_list_contents = content.dig?("sectionListRenderer", "contents")
         raw_items = unpack_section_list(section_list_contents)
@@ -1240,6 +1248,11 @@ module HelperExtractors
   def self.get_browse_id(container)
     return container.dig?("navigationEndpoint", "browseEndpoint", "browseId").try &.as_s || ""
   end
+end
+
+# Unpack an already resolved tab, including a Home tab without a selected flag.
+def extract_tab_items(content : JSON::Any)
+  Extractors::YouTubeTabs.extract_content(content)
 end
 
 # Parses an item from Youtube's JSON response into a more usable structure.

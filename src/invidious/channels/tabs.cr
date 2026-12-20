@@ -9,6 +9,9 @@ module Invidious::Channel::Tabs
   # an author name and ucid directly (e.g in RSS feeds).
   # TODO: figure out how to get rid of that
   def get_videos(channel : AboutChannel, *, continuation : String? = nil, sort_by = "newest")
+    if videos = channel.topic_videos
+      return {videos.map(&.as(SearchItem)), nil}
+    end
     return get_videos(
       channel.author, channel.ucid,
       continuation: continuation, sort_by: sort_by

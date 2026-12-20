@@ -19,7 +19,12 @@ module Invidious::Routes::Channels
 
     sort_by = env.params.query["sort_by"]?.try &.downcase
 
-    if channel.auto_generated
+    if topic_videos = channel.topic_videos
+      sort_by = ""
+      sort_options = [] of String
+      items = topic_videos
+      next_continuation = nil
+    elsif channel.auto_generated
       sort_by ||= "last"
       sort_options = {"last", "oldest", "newest"}
 
@@ -477,7 +482,8 @@ module Invidious::Routes::Channels
       return Errors.error_template(500, ex)
     end
 
-    env.set "search", "channel:#{ucid} "
+    # Topic feeds aggregate videos from other channels and lack channel search.
+    env.set "search", "channel:#{ucid} " unless channel.topic_videos
     return {locale, user, subscriptions, continuation, ucid, channel}
   end
 end
