@@ -20,6 +20,7 @@
     var nextPoll = 0;
     var pollInterval = 5000;
     var retryDelay = 2000;
+    var cursorFailures = 0;
     var wasAvailable = false;
     var continuation, timer, request;
     var ended = false;
@@ -112,6 +113,7 @@
             if (!pin || change.targetId !== pin.message.id) return;
             var edited = Object.assign({}, pin.message, change.message);
             edited.id = change.targetId;
+            edited.author = edited.author || pin.message.author;
             edited.authorId = edited.authorId || pin.message.authorId;
             pin = { actionId: pin.actionId, message: edited };
         });
@@ -167,6 +169,7 @@
         }
         row.appendChild(text);
         row.authorId = message.authorId;
+        row.author = message.author;
         row.timestampUsec = message.timestampUsec;
         if (resize) resize.observe(row);
         else row.tabIndex = 0;
@@ -215,14 +218,18 @@
         (replacements || []).forEach(function (change) {
             var previous = messages.get(change.targetId);
             if (!previous) return;
-            var row = createRow(change.message);
+            var row = createRow(Object.assign({}, change.message, {
+                author: change.message.author || previous.author
+            }));
             row.timestampUsec = previous.timestampUsec;
             row.authorId = row.authorId || previous.authorId;
             var focused = document.activeElement === previous;
             var offset = previous.scrollTop;
             previous.replaceWith(row);
-            if (reading === previous) reading = row;
             if (offset) row.scrollTop = offset;
+            if (reading === previous) {
+                reading = row.scrollHeight - row.clientHeight - row.scrollTop > 1 ? row : null;
+            }
             if (focused) {
                 updateFocus(row);
                 (row.tabIndex === 0 ? row : log).focus({ preventScroll: true });
@@ -275,30 +282,36 @@
     }
 
     function savePosition(changing) {
-        var atBottom = !reading && nearBottom();
+        var atBottom = nearBottom();
         // Remember the reading position by ID, even across a fresh snapshot.
-        var anchors = [], previousTop;
-        if (!atBottom && changing) {
+        var anchors = [], earlier = [], previousTop;
+        if ((!atBottom || reading) && changing) {
             var top = log.getBoundingClientRect().top;
             messages.forEach(function (row, id) {
                 if (!anchors.length) {
                     var rect = row.getBoundingClientRect();
-                    if (rect.bottom <= top) return;
+                    if (rect.bottom <= top) {
+                        earlier.push(id);
+                        return;
+                    }
                     // A pin can move the whole log within the page.
                     previousTop = rect.top - top;
                 }
                 anchors.push(id);
             });
         }
-        return { atBottom: atBottom, anchors: anchors, previousTop: previousTop };
+        return { atBottom: atBottom, anchors: anchors, earlier: earlier, previousTop: previousTop };
     }
 
     function restorePosition(position) {
         var anchors = position.anchors;
         var previousTop = position.previousTop;
+        var resume = position.atBottom && !reading;
         if (reading && reading.parentNode !== log) reading = null;
-        if (position.atBottom) log.scrollTop = log.scrollHeight;
-        else if (anchors.length) {
+        if (resume) {
+            following = true;
+            log.scrollTop = log.scrollHeight;
+        } else if (anchors.length) {
             var anchor = messages.get(anchors[0]);
             if (!anchor) {
                 // The first visible message was deleted. Show its successor.
@@ -309,7 +322,13 @@
             if (anchor) {
                 var offset = anchor.getBoundingClientRect().top - log.getBoundingClientRect().top - previousTop;
                 log.scrollTop += offset;
-            } else log.scrollTop = 0;
+            } else {
+                // If moderation removed the entire tail, stay by the last surviving post.
+                var prior = position.earlier.reverse().find(function (id) { return messages.has(id); });
+                if (prior) {
+                    log.scrollTop += messages.get(prior).getBoundingClientRect().bottom - log.getBoundingClientRect().bottom;
+                } else log.scrollTop = 0;
+            }
         }
     }
 
@@ -410,6 +429,14 @@
         // A cancelled request can finish after a mode change.
         if (request !== this) return;
         request = null;
+        // An expired continuation and an upstream outage both surface as 502.
+        // Try a fresh snapshot only after repeated failures of the same cursor.
+        if (this.status === 502 && continuation && !pendingMode) {
+            if (++cursorFailures >= 3) {
+                continuation = null;
+                cursorFailures = 0;
+            }
+        } else cursorFailures = 0;
         if (this.status === 404) return stopPolling(true);
         if (this.status >= 400 && this.status < 500 && ![408, 425, 429].includes(this.status)) {
             stopPolling();

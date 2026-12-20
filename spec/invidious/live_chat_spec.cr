@@ -53,6 +53,22 @@ Spectator.describe Invidious::LiveChat do
   end
 
   describe ".parse" do
+    it "preserves metadata in replacements when only the banner contains the original post" do
+      data = JSON.parse(<<-JSON).as_h
+        {"continuationContents":{"liveChatContinuation":{"actions":[
+          {"addBannerToLiveChatCommand":{"bannerRenderer":{"liveChatBannerRenderer":{"bannerType":"LIVE_CHAT_BANNER_TYPE_PINNED_MESSAGE","actionId":"p","contents":{"liveChatTextMessageRenderer":{"id":"a","authorName":{"simpleText":"Ann"},"authorExternalChannelId":"channel","timestampUsec":"123","message":{"simpleText":"old"}}}}}}},
+          {"replaceChatItemAction":{"targetItemId":"a","replacementItem":{"liveChatTextMessageRenderer":{"message":{"simpleText":"updated"}}}}}
+        ]}}}
+        JSON
+      result = Invidious::LiveChat.parse(data)
+      edited = result[:replacements].first[:message]
+      expect(edited[:text]).to eq("updated")
+      expect(edited[:author]).to eq("Ann")
+      expect(edited[:authorId]).to eq("channel")
+      expect(edited[:timestampUsec]).to eq(123_i64)
+      expect(result[:pins].first[:message]).to eq(edited)
+    end
+
     it "keeps the original author and timestamp when clearing an edited pinned post" do
       data = JSON.parse(<<-JSON).as_h
         {"continuationContents":{"liveChatContinuation":{"actions":[

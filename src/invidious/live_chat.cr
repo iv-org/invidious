@@ -97,7 +97,8 @@ module Invidious::LiveChat
           pins.each_with_index do |pin, i|
             original = pin[:message]
             next unless original && original[:id] == target
-            pins[i] = pin.merge({message: edited_message(original, updated)})
+            updated = edited_message(original, updated)
+            pins[i] = pin.merge({message: updated})
           end
           replacements << {targetId: target, message: updated}
         end
