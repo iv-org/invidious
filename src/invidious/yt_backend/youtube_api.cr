@@ -444,13 +444,15 @@ module YoutubeAPI
     return self._post_json("/youtubei/v1/next", data2, client_config, deadline)
   end
 
+  private LIVE_CHAT_ENDPOINT = "/youtubei/v1/live_chat/get_live_chat"
+
   def get_live_chat(continuation : String, client_config : ClientConfig? = nil, deadline = nil)
     data = {
       "context"      => self.make_context(client_config),
       "continuation" => continuation,
     }
 
-    return self._post_json("/youtubei/v1/live_chat/get_live_chat", data, client_config, deadline)
+    return self._post_json(LIVE_CHAT_ENDPOINT, data, client_config, deadline)
   end
 
   # Allow a NamedTuple to be passed, too.
@@ -623,6 +625,10 @@ module YoutubeAPI
       stop_watch = deadline.try &.watch(client)
       client.post(url, headers: headers, body: data.to_json) do |response|
         if response.status_code != 200
+          if endpoint == LIVE_CHAT_ENDPOINT && {400, 410}.includes?(response.status_code)
+            error_body = self._decompress(response.body_io, response.headers["Content-Encoding"]?)
+            Invidious::LiveChat.check_continuation_error(JSON.parse(error_body).as_h)
+          end
           raise InfoException.new("Error: non 200 status code. Youtube API returned \
             status code #{response.status_code}. See <a href=\"https://docs.invidious.io/youtube-errors-explained/\"> \
             https://docs.invidious.io/youtube-errors-explained/</a> for troubleshooting.")
@@ -638,6 +644,7 @@ module YoutubeAPI
 
     # Error handling
     if initial_data.has_key?("error")
+      Invidious::LiveChat.check_continuation_error(initial_data) if endpoint == LIVE_CHAT_ENDPOINT
       code = initial_data["error"]["code"]
       message = initial_data["error"]["message"].to_s.sub(/(\\n)+\^$/, "")
 

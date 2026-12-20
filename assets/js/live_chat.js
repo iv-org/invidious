@@ -20,7 +20,6 @@
     var nextPoll = 0;
     var pollInterval = 5000;
     var retryDelay = 2000;
-    var cursorFailures = 0;
     var wasAvailable = false;
     var continuation, timer, request;
     var ended = false;
@@ -32,6 +31,10 @@
         return log.scrollHeight - log.clientHeight - log.scrollTop < 8;
     }
 
+    function hasUnreadText(row) {
+        return row.scrollHeight - row.clientHeight - row.scrollTop > 1;
+    }
+
     // A long post can scroll independently while the log is still at the bottom.
     log.addEventListener('scroll', function (event) {
         if (!chat.open || !log.clientHeight) return;
@@ -39,7 +42,7 @@
         if (row === log) {
             if (!nearBottom()) reading = null;
         } else if (row.parentNode === log) {
-            reading = row.scrollHeight - row.clientHeight - row.scrollTop > 1 ? row : null;
+            reading = hasUnreadText(row) ? row : null;
         }
         following = !reading && nearBottom();
     }, true);
@@ -227,9 +230,7 @@
             var offset = previous.scrollTop;
             previous.replaceWith(row);
             if (offset) row.scrollTop = offset;
-            if (reading === previous) {
-                reading = row.scrollHeight - row.clientHeight - row.scrollTop > 1 ? row : null;
-            }
+            if (reading === previous) reading = row;
             if (focused) {
                 updateFocus(row);
                 (row.tabIndex === 0 ? row : log).focus({ preventScroll: true });
@@ -269,9 +270,15 @@
         if (reordered) messages = new Map(order.map(function (id) { return [id, messages.get(id)]; }));
     }
 
-    function trimHistory() {
+    function trimHistory(position) {
         while (messages.size > MAX_ROWS) {
             var oldest = messages.keys().next().value;
+            // If a burst pushes the reader out of history, keep the oldest
+            // remaining context instead of skipping straight to the newest row.
+            if (reading === log.firstChild) {
+                position.atBottom = false;
+                following = false;
+            }
             trimmed.add(oldest);
             messages.delete(oldest);
             log.removeChild(log.firstChild);
@@ -306,9 +313,9 @@
     function restorePosition(position) {
         var anchors = position.anchors;
         var previousTop = position.previousTop;
-        var resume = position.atBottom && !reading;
-        if (reading && reading.parentNode !== log) reading = null;
-        if (resume) {
+        // Moderation can remove the row, and edits or image fallbacks can shorten it.
+        if (reading && (reading.parentNode !== log || !hasUnreadText(reading))) reading = null;
+        if (position.atBottom && !reading) {
             following = true;
             log.scrollTop = log.scrollHeight;
         } else if (anchors.length) {
@@ -349,7 +356,7 @@
         updatePin(data.pins, removed.authors, fresh, data.replacements);
         mergeMessages(incoming);
         replaceMessages(data.replacements);
-        trimHistory();
+        trimHistory(position);
         restorePosition(position);
     }
 
@@ -429,14 +436,12 @@
         // A cancelled request can finish after a mode change.
         if (request !== this) return;
         request = null;
-        // An expired continuation and an upstream outage both surface as 502.
-        // Try a fresh snapshot only after repeated failures of the same cursor.
-        if (this.status === 502 && continuation && !pendingMode) {
-            if (++cursorFailures >= 3) {
-                continuation = null;
-                cursorFailures = 0;
-            }
-        } else cursorFailures = 0;
+        // Only a rejected continuation requires a fresh snapshot. Transient
+        // failures must resume from the last batch, including moderation events.
+        if (this.status === 410 && continuation && !pendingMode) {
+            continuation = null;
+            return fail();
+        }
         if (this.status === 404) return stopPolling(true);
         if (this.status >= 400 && this.status < 500 && ![408, 425, 429].includes(this.status)) {
             stopPolling();
@@ -449,8 +454,13 @@
         if ((pendingMode || !continuation) && filter) {
             var emptyEnd = !data.continuation && !data.messages.length;
             // A rejected filter may still carry final moderation events.
-            if (pendingMode && emptyEnd) render(data);
-            if (pendingMode && emptyEnd && !continuation) return stopPolling();
+            if (emptyEnd && (pendingMode || mode)) {
+                render(data);
+                if (!continuation) return stopPolling();
+            }
+            // A reconnect may fall back to Top Chat. Only an explicit switch
+            // may replace the selected history with another filter's snapshot.
+            if (!pendingMode && mode && data.mode !== mode) return fail();
             if (pendingMode && (data.mode !== pendingMode || emptyEnd)) {
                 // Resume the original session when the requested filter is unavailable.
                 filter.value = mode;

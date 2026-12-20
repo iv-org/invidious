@@ -5,6 +5,21 @@ require "./live_chat/message"
 module Invidious::LiveChat
   extend self
 
+  class InvalidContinuation < Exception
+  end
+
+  # A generic bad request or incomplete response is not evidence that the
+  # cursor expired. Only discard it when the error names the continuation.
+  def check_continuation_error(data : Hash(String, JSON::Any))
+    error = data["error"]?.try(&.as_h?)
+    return unless error && {400, 410}.includes?(error["code"]?.try(&.as_i?))
+
+    message = error["message"]?.try(&.as_s?)
+    if message && message.matches?(/\b(?:(?:invalid|expired) continuation|continuation(?: token)? (?:is |has )?(?:invalid|expired))\b/i)
+      raise InvalidContinuation.new
+    end
+  end
+
   def fetch(video_id : String, continuation : String?, mode : String? = nil, region : String? = nil, deadline = nil) : String
     client = YoutubeAPI::ClientConfig.new(region: region)
     return parse(YoutubeAPI.get_live_chat(continuation, client, deadline)).to_json if continuation

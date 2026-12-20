@@ -357,6 +357,9 @@ module Invidious::Routes::API::V1::Videos
       return Invidious::LiveChatCache.fetch(id, continuation, mode, region) do |deadline|
         Invidious::LiveChat.fetch(id, continuation, mode, region, deadline)
       end
+    rescue Invidious::LiveChat::InvalidContinuation
+      return Errors.error_json(410, "Invalid live chat continuation") if continuation
+      return Errors.error_json(502, "Could not load live chat")
     rescue Invidious::LiveChatCache::Busy
       env.response.headers["Retry-After"] = "2"
       return Errors.error_json(503, "Live chat busy, please retry")

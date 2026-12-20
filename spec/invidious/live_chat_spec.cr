@@ -3,6 +3,26 @@ require "spectator"
 require "../../src/invidious/live_chat"
 
 Spectator.describe Invidious::LiveChat do
+  describe ".check_continuation_error" do
+    it "distinguishes rejected continuations from transient or ambiguous errors" do
+      [
+        %({"error":{"code":400,"message":"Invalid continuation token"}}),
+        %({"error":{"code":410,"message":"The continuation has expired."}}),
+      ].each do |body|
+        expect { Invidious::LiveChat.check_continuation_error(JSON.parse(body).as_h) }.to raise_error(Invidious::LiveChat::InvalidContinuation)
+      end
+
+      [
+        %({"error":{"code":400,"message":"Invalid request"}}),
+        %({"error":{"code":503,"message":"Invalid continuation"}}),
+        %({"error":{"code":400,"message":"Continuation temporarily unavailable"}}),
+        %({}),
+      ].each do |body|
+        expect(Invidious::LiveChat.check_continuation_error(JSON.parse(body).as_h)).to be_nil
+      end
+    end
+  end
+
   describe ".mode_options" do
     it "selects chat filters by name and ignores malformed choices" do
       data = JSON.parse(<<-JSON).as_h
