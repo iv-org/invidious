@@ -12,7 +12,11 @@ struct Invidious::User
   property preferences : Preferences
   property password : String?
   property token : String
-  property watched : Array(String)
+
+  # Populated from the watch_history table on load; not a column on this table.
+  @[DB::Field(ignore: true)]
+  property watched : Array(String) = [] of String
+
   property feed_needs_update : Bool?
 
   module PreferencesConverter

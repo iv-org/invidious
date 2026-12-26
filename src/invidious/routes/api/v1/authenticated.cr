@@ -67,13 +67,25 @@ module Invidious::Routes::API::V1::Authenticated
     max_results ||= user.preferences.max_results
     max_results ||= CONFIG.default_user_preferences.max_results
 
-    start_index = (page - 1) * max_results
-    if user.watched[start_index]?
-      watched = user.watched.reverse[start_index, max_results]
-    end
-    watched ||= [] of String
+    offset = (page - 1) * max_results
 
-    return watched.to_json
+    history = Invidious::Database::Users.select_history(user.email, max_results, offset)
+
+    # A plain array of video IDs is returned by default for backwards
+    # compatibility; "extended" adds the last-played time and resume position.
+    extended = env.params.query["extended"]?.try { |q| q == "true" || q == "1" }
+
+    if extended
+      return history.map do |item|
+        {
+          "videoId"          => item.id,
+          "lastPlayed"       => item.last_played.to_unix,
+          "playbackPosition" => item.playback_position,
+        }
+      end.to_json
+    end
+
+    return history.map(&.id).to_json
   end
 
   def self.mark_watched(env)
@@ -89,7 +101,14 @@ module Invidious::Routes::API::V1::Authenticated
       return Errors.error_json(400, InvalidVideoID.new(id))
     end
 
-    Invidious::Database::Users.mark_watched(user, id)
+    # An optional "time" parameter (whole seconds) stores the resume position.
+    time = env.params.query["time"]?.try &.to_i?
+    if time && time >= 0
+      Invidious::Database::Users.update_playback_position(user, id, time)
+    else
+      Invidious::Database::Users.mark_watched(user, id)
+    end
+
     env.response.status_code = 204
   end
 

@@ -375,8 +375,12 @@ if (video_data.premiere_timestamp && Math.round(new Date() / 1000) < video_data.
 if (video_data.params.save_player_pos) {
     const url = new URL(location);
     const hasTimeParam = url.searchParams.has('t');
-    const rememberedTime = get_video_time();
+    // Prefer the server-stored position (shared across devices) over the local one.
+    const rememberedTime = (video_data.watched_position != null)
+        ? video_data.watched_position
+        : get_video_time();
     let lastUpdated = 0;
+    let lastServerUpdated = 0;
 
     if(!hasTimeParam) {
       if (rememberedTime >= video_data.length_seconds - 20)
@@ -392,8 +396,25 @@ if (video_data.params.save_player_pos) {
         if(lastUpdated !== time && raw <= video_data.length_seconds - 15) {
             save_video_time(time);
             lastUpdated = time;
+
+            // Sync to the server at most once every 5 seconds.
+            if (Math.abs(time - lastServerUpdated) >= 5) {
+                save_video_time_server(time);
+                lastServerUpdated = time;
+            }
         }
     });
+
+    // Also flush on pause/ended so a position is kept between sync intervals.
+    const flush_server_time = function () {
+        const time = Math.floor(player.currentTime());
+        if (time > 0 && time <= video_data.length_seconds - 15) {
+            save_video_time_server(time);
+            lastServerUpdated = time;
+        }
+    };
+    player.on('pause', flush_server_time);
+    player.on('ended', flush_server_time);
 }
 else remove_all_video_times();
 
@@ -524,6 +545,18 @@ function save_video_time(seconds) {
     const all_video_times = get_all_video_times();
     all_video_times[video_data.id] = seconds;
     helpers.storage.set(save_player_pos_key, all_video_times);
+}
+
+// Persist the resume position server-side (no-op for anonymous users).
+function save_video_time_server(seconds) {
+    if (!video_data.save_player_pos_server || !video_data.csrf_token) return;
+
+    const url = '/watch_ajax?action=save_playback_position&redirect=false' +
+        '&id=' + video_data.id + '&time=' + seconds;
+
+    helpers.xhr('POST', url, {
+        payload: 'csrf_token=' + encodeURIComponent(video_data.csrf_token)
+    }, {});
 }
 
 function get_video_time() {

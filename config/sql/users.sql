@@ -11,7 +11,6 @@ CREATE TABLE IF NOT EXISTS public.users
   preferences text,
   password text,
   token text,
-  watched text[],
   feed_needs_update boolean,
   CONSTRAINT users_email_key UNIQUE (email)
 );

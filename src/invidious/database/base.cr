@@ -17,12 +17,45 @@ module Invidious::Database
     Invidious::Database.check_table("playlist_videos", PlaylistVideo)
     Invidious::Database.check_table("nonces", Nonce)
     Invidious::Database.check_table("session_ids", SessionId)
+
+    # Must run before check_table("users") so the legacy column still exists
+    # when its data is copied over.
+    Invidious::Database.check_table("watch_history", Invidious::User::WatchHistoryItem)
+    Invidious::Database.migrate_watch_history
+
     Invidious::Database.check_table("users", User)
     Invidious::Database.check_table("videos", Video)
 
     if cfg.cache_annotations
       Invidious::Database.check_table("annotations", Annotation)
     end
+  end
+
+  # Moves the legacy users.watched array into the watch_history table and drops
+  # the column. A no-op once the column is gone, so it is safe on every startup.
+  def migrate_watch_history
+    column_exists = PG_DB.query_one?(<<-SQL, as: Bool)
+      SELECT true FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'users'
+        AND column_name = 'watched'
+      SQL
+
+    return unless column_exists
+
+    LOGGER.info("check_table: Migrating users.watched into watch_history")
+
+    PG_DB.exec <<-SQL
+      INSERT INTO watch_history (email, id, last_played, playback_position)
+      SELECT u.email, w.id,
+             now() - make_interval(secs => (COALESCE(array_length(u.watched, 1), 0) - w.ord)::double precision),
+             0
+      FROM users u, LATERAL unnest(u.watched) WITH ORDINALITY AS w(id, ord)
+      WHERE u.watched IS NOT NULL
+      ON CONFLICT (email, id) DO NOTHING
+      SQL
+
+    PG_DB.exec("ALTER TABLE users DROP COLUMN IF EXISTS watched")
   end
 
   #

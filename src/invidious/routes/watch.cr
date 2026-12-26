@@ -230,6 +230,10 @@ module Invidious::Routes::Watch
       Invidious::Routes::BeforeAll.allow_eval_for_sabr_player(env)
     end
 
+    # Resume position for the player, synced server-side for logged-in users.
+    save_player_pos_server = !user.nil? && preferences.watch_history && params.save_player_pos
+    watched_position = save_player_pos_server ? Invidious::Database::Users.select_playback_position(user.not_nil!.email, id) : nil
+
     templated "watch"
   end
 
@@ -286,6 +290,15 @@ module Invidious::Routes::Watch
       Invidious::Database::Users.mark_watched(user, id)
     when "mark_unwatched"
       Invidious::Database::Users.mark_unwatched(user, id)
+    when "save_playback_position"
+      if user.preferences.watch_history
+        time = env.params.query["time"]?.try &.to_i?
+        if time && time >= 0
+          Invidious::Database::Users.update_playback_position(user, id, time)
+        else
+          return Errors.error_json(400, "Invalid or missing time parameter")
+        end
+      end
     else
       return Errors.error_json(400, "Unsupported action #{action}")
     end
