@@ -3,6 +3,11 @@ module Invidious::Database::Migrations
     version 11
 
     def up(conn : DB::Connection)
+      # Lock users first, before touching watch_history, so this can't deadlock
+      # against a concurrent check_tables startup (which locks users, then writes
+      # watch_history). Migration 0004 has already created users by this point.
+      conn.exec("LOCK TABLE users IN ACCESS EXCLUSIVE MODE")
+
       conn.exec <<-SQL
         CREATE TABLE IF NOT EXISTS public.watch_history
         (
@@ -10,7 +15,9 @@ module Invidious::Database::Migrations
           id text NOT NULL,
           last_played timestamp with time zone NOT NULL DEFAULT now(),
           playback_position integer NOT NULL DEFAULT 0,
-          CONSTRAINT watch_history_email_id_key PRIMARY KEY (email, id)
+          CONSTRAINT watch_history_email_id_key PRIMARY KEY (email, id),
+          CONSTRAINT watch_history_email_fkey FOREIGN KEY (email)
+            REFERENCES public.users (email) ON DELETE CASCADE
         );
         SQL
 
@@ -28,7 +35,6 @@ module Invidious::Database::Migrations
       conn.exec <<-SQL
         DO $$
         BEGIN
-          LOCK TABLE users IN ACCESS EXCLUSIVE MODE;
           IF EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public'

@@ -33,7 +33,7 @@ module Invidious::Database::Users
       SQL
 
     PG_DB.exec(request, user.email)
-    clear_watch_history(user)
+    # watch_history rows are removed by the ON DELETE CASCADE foreign key.
   end
 
   # -------------------
@@ -107,6 +107,29 @@ module Invidious::Database::Users
       SQL
 
     PG_DB.query_all(request, email, as: String)
+  end
+
+  # Full history, oldest first, for exporting.
+  def select_watch_history(email : String) : Array(User::WatchHistoryItem)
+    request = <<-SQL
+      SELECT email, id, last_played, playback_position FROM watch_history
+      WHERE email = $1
+      ORDER BY last_played ASC
+      SQL
+
+    PG_DB.query_all(request, email, as: User::WatchHistoryItem)
+  end
+
+  # Restore an exported entry, keeping its timestamp and resume position.
+  def import_watch_history(user : User, vid : String, last_played : Time, position : Int)
+    request = <<-SQL
+      INSERT INTO watch_history (email, id, last_played, playback_position)
+      VALUES ($1, $2, $3, $4)
+      ON CONFLICT (email, id) DO UPDATE
+        SET last_played = GREATEST(watch_history.last_played, $3), playback_position = $4
+      SQL
+
+    PG_DB.exec(request, user.email, vid, last_played, position.to_i)
   end
 
   def select_history(email : String, limit : Int32, offset : Int32) : Array(User::WatchHistoryItem)

@@ -17,13 +17,13 @@ module Invidious::Database
     Invidious::Database.check_table("playlist_videos", PlaylistVideo)
     Invidious::Database.check_table("nonces", Nonce)
     Invidious::Database.check_table("session_ids", SessionId)
+    Invidious::Database.check_table("users", User)
 
-    # Must run before check_table("users") so the legacy column still exists
-    # when its data is copied over.
+    # After users, since watch_history has a foreign key to it. migrate_watch_history
+    # then copies the legacy users.watched column over and drops it.
     Invidious::Database.check_table("watch_history", Invidious::User::WatchHistoryItem)
     Invidious::Database.migrate_watch_history
 
-    Invidious::Database.check_table("users", User)
     Invidious::Database.check_table("videos", Video)
 
     if cfg.cache_annotations

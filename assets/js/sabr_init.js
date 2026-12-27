@@ -45,6 +45,12 @@
             livestreamsDisabled: data.livestreamsDisabled === 'true',
             preferredCaptions: parsePreferredCaptions(data.preferredCaptions),
             savePlayerPos: data.savePlayerPos === 'true',
+            savePlayerPosServer: data.savePlayerPosServer === 'true',
+            watchedPosition: (function () {
+                var n = parseInt(data.watchedPosition, 10);
+                return isFinite(n) && n > 0 ? n : undefined;
+            })(),
+            csrfToken: data.csrfToken || '',
             codecPreference: data.qualitySabr || 'vp9',
             qualityPreference: data.qualitySabrResolution || 'auto'
         };

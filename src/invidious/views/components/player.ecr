@@ -3,6 +3,12 @@
     use_sabr = params.quality == "sabr"
     # Only the supported SABR codec preferences are passed on (the value can come from the query).
     sabr_codec = Invidious::Videos::SABR_CODECS.includes?(params.quality_sabr) ? params.quality_sabr : "vp9"
+
+    # Server-side resume for the SABR player (computed here, since this partial is
+    # also rendered by the embed route where the watch locals don't exist).
+    sabr_user = env.get?("user").try &.as(User)
+    sabr_save_pos_server = use_sabr && !sabr_user.nil? && preferences.watch_history && params.save_player_pos
+    sabr_watched_position = sabr_save_pos_server ? Invidious::Database::Users.select_playback_position(sabr_user.not_nil!.email, video.id) : nil
 %>
 <% if use_sabr %>
     <div id="sabr-player-container" class="sabr-player-container"
@@ -23,6 +29,9 @@
          data-preferred-captions="<%= HTML.escape(params.preferred_captions.reject(&.empty?).to_json) %>"
          data-speed="<%= params.speed %>"
          data-save-player-pos="<%= params.save_player_pos %>"
+         data-save-player-pos-server="<%= sabr_save_pos_server %>"
+         data-watched-position="<%= sabr_watched_position %>"
+         data-csrf-token="<%= HTML.escape(env.get?("csrf_token").try &.as(String) || "") %>"
          data-quality-sabr="<%= HTML.escape(sabr_codec) %>"
          data-quality-sabr-resolution="<%= HTML.escape(params.quality_sabr_resolution) %>"
          data-i18n-load-failed="<%= HTML.escape(I18n.translate(locale, "sabr_error_load_failed")) %>"

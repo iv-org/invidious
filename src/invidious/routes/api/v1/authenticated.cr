@@ -102,8 +102,10 @@ module Invidious::Routes::API::V1::Authenticated
     end
 
     # An optional "time" parameter (whole seconds) stores the resume position.
-    time = env.params.query["time"]?.try &.to_i?
-    if time && time >= 0
+    # If present it must be a valid, non-negative integer; otherwise just mark watched.
+    if env.params.query.has_key?("time")
+      time = env.params.query["time"].to_i?
+      return Errors.error_json(400, "Invalid time parameter") unless time && time >= 0
       Invidious::Database::Users.update_playback_position(user, id, time)
     else
       Invidious::Database::Users.mark_watched(user, id)

@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS public.watch_history
   id text NOT NULL,
   last_played timestamp with time zone NOT NULL DEFAULT now(),
   playback_position integer NOT NULL DEFAULT 0,
-  CONSTRAINT watch_history_email_id_key PRIMARY KEY (email, id)
+  CONSTRAINT watch_history_email_id_key PRIMARY KEY (email, id),
+  CONSTRAINT watch_history_email_fkey FOREIGN KEY (email)
+    REFERENCES public.users (email) ON DELETE CASCADE
 );
 
 GRANT ALL ON TABLE public.watch_history TO current_user;
