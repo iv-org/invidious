@@ -28,6 +28,7 @@ module Invidious::Database::Migrations
       conn.exec <<-SQL
         DO $$
         BEGIN
+          LOCK TABLE users IN ACCESS EXCLUSIVE MODE;
           IF EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = 'public'

@@ -60,7 +60,7 @@ module Invidious::Routes::API::V1::Authenticated
     env.response.content_type = "application/json"
     user = env.get("user").as(User)
 
-    page = env.params.query["page"]?.try &.to_i?.try &.clamp(0, Int32::MAX)
+    page = env.params.query["page"]?.try &.to_i?.try &.clamp(1, Int32::MAX)
     page ||= 1
 
     max_results = env.params.query["max_results"]?.try &.to_i?.try &.clamp(0, MAX_ITEMS_PER_PAGE)

@@ -233,6 +233,9 @@ module Invidious::Routes::Watch
     # Resume position for the player, synced server-side for logged-in users.
     save_player_pos_server = !user.nil? && preferences.watch_history && params.save_player_pos
     watched_position = save_player_pos_server ? Invidious::Database::Users.select_playback_position(user.not_nil!.email, id) : nil
+    # A stored 0 means "no saved position" (e.g. a row just created by
+    # mark_watched): let the player fall back to its browser-local value.
+    watched_position = nil if watched_position == 0
 
     templated "watch"
   end
