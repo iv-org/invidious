@@ -65,7 +65,10 @@ we're going to need to do it here in order to allow for translations.
     "comments_enabled" => video.comments?,
     "projection_type" => video.projection_type,
     "local_disabled" => CONFIG.disabled?("local"),
-    "live_now" => video.live_now
+    "live_now" => video.live_now,
+    "watched_position" => watched_position,
+    "save_player_pos_server" => save_player_pos_server,
+    "csrf_token" => env.get?("csrf_token").try &.as(String)
 }.to_pretty_json
 %>
 </script>

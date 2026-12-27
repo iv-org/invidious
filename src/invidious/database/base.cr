@@ -18,10 +18,56 @@ module Invidious::Database
     Invidious::Database.check_table("nonces", Nonce)
     Invidious::Database.check_table("session_ids", SessionId)
     Invidious::Database.check_table("users", User)
+
+    # After users, since watch_history has a foreign key to it. migrate_watch_history
+    # then copies the legacy users.watched column over and drops it.
+    Invidious::Database.check_table("watch_history", Invidious::User::WatchHistoryItem)
+    Invidious::Database.migrate_watch_history
+
     Invidious::Database.check_table("videos", Video)
 
     if cfg.cache_annotations
       Invidious::Database.check_table("annotations", Annotation)
+    end
+  end
+
+  WATCHED_COLUMN_EXISTS_SQL = <<-SQL
+    SELECT true FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'users'
+      AND column_name = 'watched'
+    SQL
+
+  # Moves the legacy users.watched array into the watch_history table and drops
+  # the column. A no-op once the column is gone, so it is safe on every startup.
+  #
+  # The copy and drop run in one transaction behind an exclusive lock on users,
+  # so concurrently starting instances can't race (losing a write made between
+  # the copy and the drop, or dropping the column out from under each other).
+  def migrate_watch_history
+    # Cheap unlocked pre-check so the lock is only taken when there's work to do.
+    return unless PG_DB.query_one?(WATCHED_COLUMN_EXISTS_SQL, as: Bool)
+
+    PG_DB.transaction do |tx|
+      conn = tx.connection
+      conn.exec("LOCK TABLE users IN ACCESS EXCLUSIVE MODE")
+
+      # Re-check under the lock: another instance may have migrated meanwhile.
+      next unless conn.query_one?(WATCHED_COLUMN_EXISTS_SQL, as: Bool)
+
+      LOGGER.info("check_table: Migrating users.watched into watch_history")
+
+      conn.exec <<-SQL
+        INSERT INTO watch_history (email, id, last_played, playback_position)
+        SELECT u.email, w.id,
+               now() - make_interval(secs => (COALESCE(array_length(u.watched, 1), 0) - w.ord)::double precision),
+               0
+        FROM users u, LATERAL unnest(u.watched) WITH ORDINALITY AS w(id, ord)
+        WHERE u.watched IS NOT NULL
+        ON CONFLICT (email, id) DO NOTHING
+        SQL
+
+      conn.exec("ALTER TABLE users DROP COLUMN watched")
     end
   end
 

@@ -374,8 +374,14 @@ if (video_data.premiere_timestamp && Math.round(new Date() / 1000) < video_data.
 
 if (video_data.params.save_player_pos) {
     const url = new URL(location);
-    const hasTimeParam = url.searchParams.has('t');
-    const rememberedTime = get_video_time();
+    // Any explicit start (t / start / time_continue) wins over a saved position,
+    // otherwise set_seconds_after_start would add the saved time on top of video_start.
+    const hasTimeParam = url.searchParams.has('t') ||
+        url.searchParams.has('start') || url.searchParams.has('time_continue');
+    // Prefer the server-stored position (shared across devices) over the local one.
+    const rememberedTime = (video_data.watched_position != null)
+        ? video_data.watched_position
+        : get_video_time();
     let lastUpdated = 0;
 
     if(!hasTimeParam) {
@@ -392,7 +398,24 @@ if (video_data.params.save_player_pos) {
         if(lastUpdated !== time && raw <= video_data.length_seconds - 15) {
             save_video_time(time);
             lastUpdated = time;
+            save_video_time_server(time); // self-throttled
         }
+    });
+
+    // Flush on pause so a position is kept between the throttled syncs.
+    player.on('pause', function () {
+        save_video_time_server(Math.floor(player.currentTime()), true);
+    });
+    // A finished video restarts from the beginning next time.
+    player.on('ended', function () {
+        save_video_time(0);
+        save_video_time_server(0, true);
+    });
+    // Best-effort flush when the page is being hidden/unloaded, where a normal
+    // XHR would be cancelled: a beacon is delivered by the browser afterwards.
+    window.addEventListener('pagehide', flush_video_time_beacon);
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') flush_video_time_beacon();
     });
 }
 else remove_all_video_times();
@@ -524,6 +547,48 @@ function save_video_time(seconds) {
     const all_video_times = get_all_video_times();
     all_video_times[video_data.id] = seconds;
     helpers.storage.set(save_player_pos_key, all_video_times);
+}
+
+// Persist the resume position server-side (no-op for anonymous users). Self
+// throttled to one write per 5 s (unless forced), with a single request in
+// flight; last_server_saved only advances on success, so a failed/stale write
+// can't leave the server ahead of the player or block the next attempt.
+var server_save_in_flight = false;
+var last_server_saved = -1;
+function save_video_time_server(seconds, force) {
+    if (!video_data.save_player_pos_server || !video_data.csrf_token) return;
+    if (server_save_in_flight) return;
+    if (!force && Math.abs(seconds - last_server_saved) < 5) return;
+
+    server_save_in_flight = true;
+    const url = '/watch_ajax?action=save_playback_position&redirect=false' +
+        '&id=' + video_data.id + '&time=' + seconds;
+
+    helpers.xhr('POST', url, {
+        payload: 'csrf_token=' + encodeURIComponent(video_data.csrf_token)
+    }, {
+        on200: function () { server_save_in_flight = false; last_server_saved = seconds; },
+        onNon200: function () { server_save_in_flight = false; },
+        onError: function () { server_save_in_flight = false; },
+        onTimeout: function () { server_save_in_flight = false; }
+    });
+}
+
+// Deliver a final position when the page is unloading, using sendBeacon so it
+// isn't cancelled like an in-flight XHR would be.
+function flush_video_time_beacon() {
+    if (!video_data.save_player_pos_server || !video_data.csrf_token) return;
+    if (!navigator.sendBeacon) return;
+
+    const time = Math.floor(player.currentTime());
+    if (!(time > 0 && time <= video_data.length_seconds - 15)) return;
+
+    const url = '/watch_ajax?action=save_playback_position&redirect=false' +
+        '&id=' + video_data.id + '&time=' + time;
+    navigator.sendBeacon(url, new Blob(
+        ['csrf_token=' + encodeURIComponent(video_data.csrf_token)],
+        { type: 'application/x-www-form-urlencoded' }
+    ));
 }
 
 function get_video_time() {

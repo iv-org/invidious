@@ -98,7 +98,16 @@ struct Invidious::User
         Invidious::Database::Users.update_subscriptions(user)
       end
 
-      if data["watch_history"]?
+      if data["watch_history_details"]?
+        # Richer export: restore each entry with its timestamp and resume position.
+        data["watch_history_details"].as_a.each do |item|
+          video_id = item["id"].as_s
+          raise InvalidVideoID.new(video_id) unless validate_video_id(video_id)
+          last_played = Time.unix(item["last_played"].as_i64)
+          position = item["playback_position"]?.try(&.as_i) || 0
+          Invidious::Database::Users.import_watch_history(user, video_id, last_played, position)
+        end
+      elsif data["watch_history"]?
         user.watched += data["watch_history"].as_a.map do |video_id|
           video_id = video_id.as_s
           # Sanity check for the imported video IDs

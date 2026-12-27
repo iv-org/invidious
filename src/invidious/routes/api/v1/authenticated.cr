@@ -60,20 +60,32 @@ module Invidious::Routes::API::V1::Authenticated
     env.response.content_type = "application/json"
     user = env.get("user").as(User)
 
-    page = env.params.query["page"]?.try &.to_i?.try &.clamp(0, Int32::MAX)
+    page = env.params.query["page"]?.try &.to_i?.try &.clamp(1, Int32::MAX)
     page ||= 1
 
     max_results = env.params.query["max_results"]?.try &.to_i?.try &.clamp(0, MAX_ITEMS_PER_PAGE)
     max_results ||= user.preferences.max_results
     max_results ||= CONFIG.default_user_preferences.max_results
 
-    start_index = (page - 1) * max_results
-    if user.watched[start_index]?
-      watched = user.watched.reverse[start_index, max_results]
-    end
-    watched ||= [] of String
+    offset = (page - 1) * max_results
 
-    return watched.to_json
+    history = Invidious::Database::Users.select_history(user.email, max_results, offset)
+
+    # A plain array of video IDs is returned by default for backwards
+    # compatibility; "extended" adds the last-played time and resume position.
+    extended = env.params.query["extended"]?.try { |q| q == "true" || q == "1" }
+
+    if extended
+      return history.map do |item|
+        {
+          "videoId"          => item.id,
+          "lastPlayed"       => item.last_played.to_unix,
+          "playbackPosition" => item.playback_position,
+        }
+      end.to_json
+    end
+
+    return history.map(&.id).to_json
   end
 
   def self.mark_watched(env)
@@ -89,7 +101,16 @@ module Invidious::Routes::API::V1::Authenticated
       return Errors.error_json(400, InvalidVideoID.new(id))
     end
 
-    Invidious::Database::Users.mark_watched(user, id)
+    # An optional "time" parameter (whole seconds) stores the resume position.
+    # If present it must be a valid, non-negative integer; otherwise just mark watched.
+    if env.params.query.has_key?("time")
+      time = env.params.query["time"].to_i?
+      return Errors.error_json(400, "Invalid time parameter") unless time && time >= 0
+      Invidious::Database::Users.update_playback_position(user, id, time)
+    else
+      Invidious::Database::Users.mark_watched(user, id)
+    end
+
     env.response.status_code = 204
   end
 

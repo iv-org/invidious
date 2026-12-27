@@ -43,8 +43,25 @@ struct Invidious::User
 
       getter subscriptions : Array(String)
       getter watch_history : Array(String)
+      # watch_history as IDs only (above) is kept for backwards compatibility;
+      # this carries the last-played time and resume position too.
+      getter watch_history_details : Array(WatchHistoryItem)
       getter preferences : Preferences
       getter playlists : Array(Playlist)
+
+      struct WatchHistoryItem
+        include JSON::Serializable
+
+        getter id : String
+        getter last_played : Int64
+        getter playback_position : Int32
+
+        def initialize(item : ::Invidious::User::WatchHistoryItem)
+          @id = item.id
+          @last_played = item.last_played.to_unix
+          @playback_position = item.playback_position
+        end
+      end
 
       struct Playlist
         include JSON::Serializable
@@ -67,6 +84,8 @@ struct Invidious::User
       def initialize(user : User)
         @subscriptions = user.subscriptions
         @watch_history = user.watched
+        @watch_history_details = ::Invidious::Database::Users.select_watch_history(user.email)
+          .map { |item| WatchHistoryItem.new(item) }
         @preferences = user.preferences
         @playlists = ::Invidious::Database::Playlists.select_like_iv(user.email)
           .map { |playlist| Playlist.new(playlist) }

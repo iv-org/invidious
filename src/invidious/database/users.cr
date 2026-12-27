@@ -33,37 +33,53 @@ module Invidious::Database::Users
       SQL
 
     PG_DB.exec(request, user.email)
+    # watch_history rows are removed by the ON DELETE CASCADE foreign key.
   end
 
   # -------------------
   #  Update (history)
   # -------------------
 
+  # Insert the IDs held in user.watched (oldest first), keeping any existing
+  # entries untouched. Used when importing a watch history.
   def update_watch_history(user : User)
+    return if user.watched.empty?
+
     request = <<-SQL
-      UPDATE users
-      SET watched = $1
-      WHERE email = $2
+      INSERT INTO watch_history (email, id, last_played, playback_position)
+      SELECT $1, w.id, now() - make_interval(secs => ($2 - w.ord)::double precision), 0
+      FROM unnest($3::text[]) WITH ORDINALITY AS w(id, ord)
+      ON CONFLICT (email, id) DO NOTHING
       SQL
 
-    PG_DB.exec(request, user.watched, user.email)
+    PG_DB.exec(request, user.email, user.watched.size, user.watched)
   end
 
   def mark_watched(user : User, vid : String)
     request = <<-SQL
-      UPDATE users
-      SET watched = array_append(array_remove(watched, $1), $1)
-      WHERE email = $2
+      INSERT INTO watch_history (email, id, last_played)
+      VALUES ($2, $1, now())
+      ON CONFLICT (email, id) DO UPDATE SET last_played = now()
       SQL
 
     PG_DB.exec(request, vid, user.email)
   end
 
+  def update_playback_position(user : User, vid : String, position : Int)
+    request = <<-SQL
+      INSERT INTO watch_history (email, id, last_played, playback_position)
+      VALUES ($1, $2, now(), $3)
+      ON CONFLICT (email, id) DO UPDATE
+        SET playback_position = $3, last_played = now()
+      SQL
+
+    PG_DB.exec(request, user.email, vid, position.to_i)
+  end
+
   def mark_unwatched(user : User, vid : String)
     request = <<-SQL
-      UPDATE users
-      SET watched = array_remove(watched, $1)
-      WHERE email = $2
+      DELETE FROM watch_history
+      WHERE email = $2 AND id = $1
       SQL
 
     PG_DB.exec(request, vid, user.email)
@@ -71,12 +87,69 @@ module Invidious::Database::Users
 
   def clear_watch_history(user : User)
     request = <<-SQL
-      UPDATE users
-      SET watched = '{}'
+      DELETE FROM watch_history
       WHERE email = $1
       SQL
 
     PG_DB.exec(request, user.email)
+  end
+
+  # -------------------
+  #  Select (history)
+  # -------------------
+
+  # Watched video IDs, oldest first (so callers can `.reverse` for newest first).
+  def select_watched_ids(email : String) : Array(String)
+    request = <<-SQL
+      SELECT id FROM watch_history
+      WHERE email = $1
+      ORDER BY last_played ASC
+      SQL
+
+    PG_DB.query_all(request, email, as: String)
+  end
+
+  # Full history, oldest first, for exporting.
+  def select_watch_history(email : String) : Array(User::WatchHistoryItem)
+    request = <<-SQL
+      SELECT email, id, last_played, playback_position FROM watch_history
+      WHERE email = $1
+      ORDER BY last_played ASC
+      SQL
+
+    PG_DB.query_all(request, email, as: User::WatchHistoryItem)
+  end
+
+  # Restore an exported entry, keeping its timestamp and resume position.
+  def import_watch_history(user : User, vid : String, last_played : Time, position : Int)
+    request = <<-SQL
+      INSERT INTO watch_history (email, id, last_played, playback_position)
+      VALUES ($1, $2, $3, $4)
+      ON CONFLICT (email, id) DO UPDATE
+        SET last_played = GREATEST(watch_history.last_played, $3), playback_position = $4
+      SQL
+
+    PG_DB.exec(request, user.email, vid, last_played, position.to_i)
+  end
+
+  def select_history(email : String, limit : Int32, offset : Int32) : Array(User::WatchHistoryItem)
+    request = <<-SQL
+      SELECT email, id, last_played, playback_position FROM watch_history
+      WHERE email = $1
+      ORDER BY last_played DESC
+      LIMIT $2 OFFSET $3
+      SQL
+
+    PG_DB.query_all(request, email, limit, offset, as: User::WatchHistoryItem)
+  end
+
+  def select_playback_position(email : String, vid : String) : Int32?
+    request = <<-SQL
+      SELECT playback_position FROM watch_history
+      WHERE email = $1 AND id = $2
+      SQL
+
+    PG_DB.query_one?(request, email, vid, as: Int32)
   end
 
   # -------------------
@@ -194,7 +267,9 @@ module Invidious::Database::Users
       WHERE email = $1
       SQL
 
-    return PG_DB.query_one?(request, email, as: User)
+    user = PG_DB.query_one?(request, email, as: User)
+    user.watched = select_watched_ids(user.email) if user
+    return user
   end
 
   # Same as select, but can raise an exception
@@ -204,7 +279,9 @@ module Invidious::Database::Users
       WHERE email = $1
       SQL
 
-    return PG_DB.query_one(request, email, as: User)
+    user = PG_DB.query_one(request, email, as: User)
+    user.watched = select_watched_ids(user.email)
+    return user
   end
 
   def select(*, token : String) : User?
@@ -213,7 +290,9 @@ module Invidious::Database::Users
       WHERE token = $1
       SQL
 
-    return PG_DB.query_one?(request, token, as: User)
+    user = PG_DB.query_one?(request, token, as: User)
+    user.watched = select_watched_ids(user.email) if user
+    return user
   end
 
   def select_notifications(user : User) : Array(String)

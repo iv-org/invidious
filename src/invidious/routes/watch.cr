@@ -61,6 +61,13 @@ module Invidious::Routes::Watch
     end
     env.params.query.delete_all("iv_load_policy")
 
+    # Resume position for the player, synced server-side for logged-in users.
+    # Looked up *before* mark_watched below, so a brand-new row (created by it with
+    # position 0) doesn't shadow the browser-local position: nil here means "no
+    # stored position, fall back to local", while a stored 0 is an explicit reset.
+    save_player_pos_server = !user.nil? && preferences.watch_history && params.save_player_pos
+    watched_position = save_player_pos_server ? Invidious::Database::Users.select_playback_position(user.not_nil!.email, id) : nil
+
     # An unplayable video (rendered with its error, or refused below because no
     # player can play it on this instance) hasn't actually been watched.
     playable = video.unplayable_reason.nil? && !(video.no_backend_streams? && CONFIG.disabled?("dash"))
@@ -286,6 +293,15 @@ module Invidious::Routes::Watch
       Invidious::Database::Users.mark_watched(user, id)
     when "mark_unwatched"
       Invidious::Database::Users.mark_unwatched(user, id)
+    when "save_playback_position"
+      if user.preferences.watch_history && user.preferences.save_player_pos
+        time = env.params.query["time"]?.try &.to_i?
+        if time && time >= 0
+          Invidious::Database::Users.update_playback_position(user, id, time)
+        else
+          return Errors.error_json(400, "Invalid or missing time parameter")
+        end
+      end
     else
       return Errors.error_json(400, "Unsupported action #{action}")
     end

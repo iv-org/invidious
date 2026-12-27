@@ -73,6 +73,10 @@ var SABRPlayer = (function () {
   var loadedVideoId = null;
   var loadedDuration = 0;
   var savePositionsEnabled = false;
+  // Server-side playback position sync (logged-in users with the setting on).
+  var savePositionsServerEnabled = false;
+  var serverCsrfToken = '';
+  var lastServerSavedSecond = -1;
   var hasPlayed = false;         // playback started at least once for the current load
   var loadGeneration = 0;        // bumped by every loadVideo()/dispose(), to drop stale async work
   var isLive = false;
@@ -201,9 +205,31 @@ var SABRPlayer = (function () {
       localStorage.removeItem(LEGACY_PLAYBACK_POSITION_KEY);
     } catch (e) {}
   }
+  // Persist a position to the server for logged-in users (no-op otherwise). A
+  // separate, already-in-flight request is left to finish: lastServerSavedSecond
+  // only advances on success, so a dropped save is retried by the next tick.
+  var serverSaveInFlight = false;
+  function saveCurrentPositionServer(time, force) {
+    if (!savePositionsServerEnabled || !serverCsrfToken || !loadedVideoId) return;
+    if (serverSaveInFlight) return;
+    if (!force && Math.abs(time - lastServerSavedSecond) < 5) return;
+    serverSaveInFlight = true;
+    var vid = loadedVideoId;
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', '/watch_ajax?action=save_playback_position&redirect=false&id=' + vid + '&time=' + time, true);
+      xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+      xhr.onloadend = function () {
+        serverSaveInFlight = false;
+        if (xhr.status >= 200 && xhr.status < 300) lastServerSavedSecond = time;
+      };
+      xhr.send('csrf_token=' + encodeURIComponent(serverCsrfToken));
+    } catch (e) { serverSaveInFlight = false; }
+  }
+
   // Save the current position of the loaded video (no-op when the preference is off
   // or no load has completed). Like the classic player, the last 15 s aren't saved.
-  function saveCurrentPosition() {
+  function saveCurrentPosition(forceServer) {
     if (!savePositionsEnabled || !loadedVideoId || !videoElement || isActiveLive) return;
     var time = Math.floor(videoElement.currentTime);
     if (!isFinite(time)) return;
@@ -217,6 +243,7 @@ var SABRPlayer = (function () {
         // Like the classic player, a video rewound to the start restarts from it
         delete positions[loadedVideoId];
         localStorage.setItem(PLAYBACK_POSITION_KEY, encodeURIComponent(JSON.stringify(positions)));
+        saveCurrentPositionServer(0, true);
         return;
       }
       // Re-insert so the key order is least -> most recently saved, then keep the newest.
@@ -225,6 +252,7 @@ var SABRPlayer = (function () {
       var ids = Object.keys(positions);
       for (var i = 0; i < ids.length - MAX_SAVED_POSITIONS; i++) delete positions[ids[i]];
       localStorage.setItem(PLAYBACK_POSITION_KEY, encodeURIComponent(JSON.stringify(positions)));
+      saveCurrentPositionServer(time, forceServer === true);
     } catch (e) {}
   }
   function getPlaybackPosition(videoId) {
@@ -537,7 +565,17 @@ var SABRPlayer = (function () {
     });
     videoElement.addEventListener('waiting', function () { showSpinner(); });
     videoElement.addEventListener('canplay', function () { hideSpinner(); });
-    videoElement.addEventListener('pause', saveCurrentPosition);
+    videoElement.addEventListener('pause', function () { saveCurrentPosition(true); });
+    // A finished video restarts from the beginning next time: clear its position.
+    videoElement.addEventListener('ended', function () {
+      if (!savePositionsEnabled || !loadedVideoId) return;
+      try {
+        var positions = getPlaybackPositions();
+        delete positions[loadedVideoId];
+        localStorage.setItem(PLAYBACK_POSITION_KEY, encodeURIComponent(JSON.stringify(positions)));
+      } catch (e) {}
+      saveCurrentPositionServer(0, true);
+    });
     // A seek back to the start, which `timeupdate` alone can't tell apart from the
     // reset of the video when Shaka clears its source (see `recoverLive`)
     videoElement.addEventListener('seeked', function () {
@@ -1589,6 +1627,9 @@ var SABRPlayer = (function () {
     lastSavedSecond = -1;
     savePositionsEnabled = options.savePlayerPos === true;
     if (!savePositionsEnabled) clearPlaybackPositions();
+    savePositionsServerEnabled = options.savePlayerPosServer === true;
+    serverCsrfToken = options.csrfToken || '';
+    lastServerSavedSecond = -1;
 
     if (videoId !== currentVideoId) { reloadCount = 0; liveRecoveries = 0; }
     // The previous live manifest belongs to the previous load: no recovery of it
@@ -1803,7 +1844,8 @@ var SABRPlayer = (function () {
       var duration = Number(basicInfo.duration) || 0;
       var startTime = options.startTime;
       if (startTime === undefined && savePositionsEnabled) {
-        var savedTime = getPlaybackPosition(videoId);
+        // Prefer the server-stored position (shared across devices) over the local one.
+        var savedTime = (options.watchedPosition != null) ? options.watchedPosition : getPlaybackPosition(videoId);
         // Like the classic player: a video watched (nearly) to the end starts over.
         startTime = (duration > 0 && savedTime >= duration - 20) ? 0 : savedTime;
       }
