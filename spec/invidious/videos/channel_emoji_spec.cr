@@ -18,12 +18,45 @@ private def render_runs(text, images, commands = [] of JSON::Any)
   parse_description(JSON.parse(data.to_json), "current").not_nil!
 end
 
-private def link_at(start, length)
-  target = {"watchEndpoint" => {"videoId" => "other"}}
+private def link_at(start, length, video_id = "other")
+  target = {"watchEndpoint" => {"videoId" => video_id}}
   {"startIndex" => start, "length" => length, "onTap" => {"innertubeCommand" => target}}
 end
 
 Spectator.describe "custom emoji in comments and descriptions" do
+  it "links only the uncovered suffix of a crossing command" do
+    commands = [link_at(0, 4, "first"), link_at(2, 4, "second")]
+    html = render_runs("abcdef!", [] of JSON::Any, commands)
+    expect(html).to eq(%(<a href="/watch?v=first">abcd</a><a href="/watch?v=second">ef</a>!))
+  end
+
+  it "skips covered commands and clips crossing ones using UTF-16 offsets" do
+    commands = [link_at(0, 4, "first"), link_at(2, 1, "covered"), link_at(3, 3, "second")]
+    html = render_runs("🌊ab🌟:x:", [attachment(6, 3)], commands)
+    expect(html).to start_with(%(<a href="/watch?v=first">🌊ab</a><a href="/watch?v=second">🌟</a><img ))
+    expect(Invidious::Helpers.html_to_content(html)).to eq("🌊ab🌟:x:")
+  end
+
+  it "preserves shortcodes separately from labels in legacy comments and community posts" do
+    image = {
+      "accessibility" => {"accessibilityData" => {"label" => "Wave"}},
+      "thumbnails"    => [{"url" => "https://yt3.ggpht.com/wave", "width" => 24, "height" => 24}],
+    }
+    run = {"text" => ":wave:", "emoji" => {"isCustomEmoji" => true, "image" => image}}
+    content = JSON.parse({"runs" => [{"text" => "Hi "}, run]}.to_json)
+    html = parse_content(content)
+    expect(html).to contain(%(alt="Wave"))
+    expect(Invidious::Helpers.html_to_content(html)).to eq("Hi :wave:")
+
+    emoji = content.dig("runs", 1)
+    emoji.as_h["bold"] = JSON::Any.new(true)
+    emoji.as_h["text"] = JSON::Any.new(%(:a&":))
+    emoji.dig("emoji", "image", "accessibility", "accessibilityData").as_h["label"] = JSON::Any.new(%("A&B"))
+    html = parse_content(content, "video")
+    expect(html).to contain(%(alt="&quot;A&amp;B&quot;"))
+    expect(Invidious::Helpers.html_to_content(html)).to eq(%(Hi :a&":))
+  end
+
   it "keeps the original shortcode in plain text even when the image label differs" do
     html = render_runs(":wave:", [attachment(0, 6)])
     expect(html).to contain(%(alt="Wave"))

@@ -110,7 +110,12 @@ def parse_description(desc, video_id : String) : String?
       else
         link_index += 1
       end
-      next if start < index
+      # Only links can be clipped. An emoji must cover its whole shortcode.
+      if start < index
+        next if attachment || start + length <= index
+        length -= index - start
+        start = index
+      end
       index += copy_string(output, iter, start - index)
       next unless index == start
 

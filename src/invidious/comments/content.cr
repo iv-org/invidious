@@ -51,7 +51,8 @@ def content_to_comment_html(content, video_id : String? = "")
     # See: https://github.com/iv-org/invidious/issues/3096
     next if run.as_h.empty?
 
-    text = HTML.escape(run["text"].as_s)
+    escaped_text = HTML.escape(run["text"].as_s)
+    text = escaped_text
 
     if navigation_endpoint = run.dig?("navigationEndpoint")
       text = parse_link_endpoint(navigation_endpoint, text, video_id)
@@ -65,10 +66,12 @@ def content_to_comment_html(content, video_id : String? = "")
     if run["emoji"]?
       if run["emoji"]["isCustomEmoji"]?.try &.as_bool
         if emoji_image = run.dig?("emoji", "image")
-          emoji_alt = emoji_image.dig?("accessibility", "accessibilityData", "label").try &.as_s || text
+          label = emoji_image.dig?("accessibility", "accessibilityData", "label").try &.as_s?
+          emoji_alt = label && !label.blank? ? HTML.escape(label) : escaped_text
           emoji_thumb = emoji_image["thumbnails"][0]
           text = String.build do |str|
             str << %(<img alt=") << emoji_alt << "\" "
+            str << %(data-shortcode=") << escaped_text << "\" " unless escaped_text.empty?
             str << %(src="/ggpht) << URI.parse(emoji_thumb["url"].as_s).request_target << "\" "
             str << %(title=") << emoji_alt << "\" "
             str << %(width=") << emoji_thumb["width"] << "\" "
