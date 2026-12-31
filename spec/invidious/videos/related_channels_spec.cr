@@ -27,7 +27,47 @@ private def channel_row(id, name)
   }
 end
 
+private def verified_dialog(rows)
+  dialog = {"customContent" => {"listViewModel" => {"listItems" => rows}}}
+  command = {"panelLoadingStrategy" => {"inlineContent" => {"dialogViewModel" => dialog}}}
+  run = {"navigationEndpoint" => {"showDialogCommand" => command}}
+  badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+  related_video([run], badges: badges)
+end
+
 Spectator.describe "related video author links" do
+  it "keeps both guest links without transferring a skipped uploader's badge" do
+    video = verified_dialog([channel_row("", "Uploader"), channel_row("UC_a", "A"), channel_row("UC_b", "B")])
+    byline = render_related_author(video)
+    expect(byline.xpath_nodes("//a").map(&.["href"])).to eq(["/channel/UC_a", "/channel/UC_b"])
+    expect(byline.xpath_nodes("//i").size).to eq(0)
+    expect(video["author_verified"]).to eq("false")
+  end
+
+  it "does not verify the sole remaining guest when the uploader's name is missing" do
+    video = verified_dialog([channel_row("UC_owner", " "), channel_row("UC_guest", "Guest")])
+    expect(video["ucid"]).to eq("UC_guest")
+    expect(video["author_verified"]).to eq("false")
+    expect(render_related_author(video).xpath_nodes("//i").size).to eq(0)
+  end
+
+  it "keeps the uploader's badge when only a later collaborator is skipped" do
+    video = verified_dialog([channel_row("UC_owner", "Owner"), channel_row("", "Unknown"), channel_row("UC_b", "B")])
+    byline = render_related_author(video)
+    expect(video["author_verified"]).to eq("true")
+    expect(byline.xpath_nodes("//i").size).to eq(1)
+    expect(byline.xpath_nodes(%(//a[@href="/channel/UC_owner"]/i)).size).to eq(1)
+  end
+
+  it "matches the original uploader ID when the long byline supplies the name" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    owner = {"navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_owner"}}}
+    same = {"text" => "Owner", "navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_owner"}}}
+    guest = {"text" => "Guest", "navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_guest"}}}
+    expect(related_video([owner], [same], badges)["author_verified"]).to eq("true")
+    expect(related_video([owner], [guest], badges)["author_verified"]).to eq("false")
+  end
+
   it "renders the owner badge only on the primary channel in a collaboration" do
     runs = [
       {"text" => "A & B", "navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_a"}}},

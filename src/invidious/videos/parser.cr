@@ -5,8 +5,11 @@ module Invidious::Videos::Parser
 
   # Dialog titles are translated. Identify collaborators by their channel
   # endpoints, and keep the first occurrence when both bylines repeat a channel.
-  private def related_channels(related : JSON::Any) : Hash(String, String)
+  private def related_channels(related : JSON::Any) : Tuple(Hash(String, String), String?)
     channels = {} of String => String
+    # Capture the uploader before filtering. An empty ID means the first
+    # channel was unidentifiable, so a later guest cannot take its place.
+    owner_id = nil
     {"shortBylineText", "longBylineText"}.each do |key|
       runs = related.dig?(key, "runs").try &.as_a?
       next unless runs
@@ -15,7 +18,9 @@ module Invidious::Videos::Parser
         endpoint = run["navigationEndpoint"]?
         next unless endpoint
 
-        if id = endpoint.dig?("browseEndpoint", "browseId").try &.as_s?
+        if browse = endpoint["browseEndpoint"]?
+          id = browse.dig?("browseId").try(&.as_s?) || ""
+          owner_id ||= id
           name = run["text"]?.try &.as_s?
           channels[id] ||= name if name && !name.blank? && id.matches?(/\AUC[\w-]+\z/)
         end
@@ -25,18 +30,15 @@ module Invidious::Videos::Parser
         next unless items
 
         items.each do |item|
-          row = item["listItemViewModel"]?
-          next unless row
-          name = row.dig?("title", "content").try &.as_s?
-          id = row.dig?("rendererContext", "commandContext", "onTap",
-            "innertubeCommand", "browseEndpoint", "browseId").try &.as_s?
-          next unless name && id && id.matches?(/\AUC[\w-]+\z/)
-          next if name.blank?
-          channels[id] ||= name
+          id = item.dig?("listItemViewModel", "rendererContext", "commandContext", "onTap",
+            "innertubeCommand", "browseEndpoint", "browseId").try(&.as_s?) || ""
+          owner_id ||= id
+          name = item.dig?("listItemViewModel", "title", "content").try &.as_s?
+          channels[id] ||= name if name && !name.blank? && id.matches?(/\AUC[\w-]+\z/)
         end
       end
     end
-    channels
+    {channels, owner_id}
   end
 
   # Use to parse both "compactVideoRenderer" and "endScreenVideoRenderer".
@@ -55,7 +57,7 @@ module Invidious::Videos::Parser
       decode_length_seconds(box.as_s).to_s
     end
 
-    channels = related_channels(related)
+    channels, owner_id = related_channels(related)
     # The API and cached video fields expect one primary author and string values.
     if primary = channels.first?
       ucid, name = primary
@@ -65,7 +67,10 @@ module Invidious::Videos::Parser
                related.dig?("longBylineText", "runs", 0, "text")
       ucid = ""
     end
-    author_verified = has_verified_badge?(related["ownerBadges"]?).to_s
+    # Plain text bylines have no channel candidate. For linked bylines the
+    # badge must describe the same channel as the displayed author.
+    is_owner = owner_id.nil? || (!ucid.empty? && ucid == owner_id)
+    author_verified = (is_owner && has_verified_badge?(related["ownerBadges"]?)).to_s
 
     short_view_count = related.try do |r|
       HelperExtractors.get_short_view_count(r).to_s
