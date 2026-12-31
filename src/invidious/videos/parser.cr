@@ -58,18 +58,19 @@ module Invidious::Videos::Parser
     end
 
     channels, owner_id = related_channels(related)
-    # The API and cached video fields expect one primary author and string values.
-    if primary = channels.first?
-      ucid, name = primary
-      author = JSON::Any.new(name)
-    else
-      author = related.dig?("shortBylineText", "runs", 0, "text") ||
-               related.dig?("longBylineText", "runs", 0, "text")
+    if channels.empty?
+      # Keep the badge on a plain uploader name. A dialog title can refer to several authors.
+      run = related.dig?("shortBylineText", "runs", 0)
+      run = related.dig?("longBylineText", "runs", 0) unless run.try(&.["text"]?)
+      author = run.try &.["text"]?
       ucid = ""
+      is_owner = !author.to_s.blank? && !run.try(&.dig?("navigationEndpoint", "showDialogCommand"))
+    else
+      # The long byline may supply the uploader's name after a guest was added.
+      ucid = owner_id && channels.has_key?(owner_id) ? owner_id : channels.first_key
+      author = JSON::Any.new(channels[ucid])
+      is_owner = ucid == owner_id
     end
-    # Plain text bylines have no channel candidate. For linked bylines the
-    # badge must describe the same channel as the displayed author.
-    is_owner = owner_id.nil? || (!ucid.empty? && ucid == owner_id)
     author_verified = (is_owner && has_verified_badge?(related["ownerBadges"]?)).to_s
 
     short_view_count = related.try do |r|

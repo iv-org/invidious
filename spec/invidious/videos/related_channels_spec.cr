@@ -27,15 +27,55 @@ private def channel_row(id, name)
   }
 end
 
-private def verified_dialog(rows)
+private def dialog_run(rows)
   dialog = {"customContent" => {"listViewModel" => {"listItems" => rows}}}
   command = {"panelLoadingStrategy" => {"inlineContent" => {"dialogViewModel" => dialog}}}
-  run = {"navigationEndpoint" => {"showDialogCommand" => command}}
+  {"navigationEndpoint" => {"showDialogCommand" => command}}
+end
+
+private def verified_dialog(rows)
   badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
-  related_video([run], badges: badges)
+  related_video([dialog_run(rows)], badges: badges)
 end
 
 Spectator.describe "related video author links" do
+  it "keeps the verified uploader's name and badge without an empty channel link" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    [{"browseId" => ""}, {} of String => String].each do |endpoint|
+      run = {"text" => "Owner", "navigationEndpoint" => {"browseEndpoint" => endpoint}}
+      video = related_video([run], badges: badges)
+      expect(video["author"]).to eq("Owner")
+      expect(video["ucid"]).to eq("")
+      expect(video["author_verified"]).to eq("true")
+      byline = render_related_author(video)
+      expect(byline.xpath_nodes("//a").size).to eq(0)
+      expect(byline.xpath_nodes("//i").size).to eq(1)
+    end
+  end
+
+  it "restores the uploader ahead of a guest when the long dialog supplies the name" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    guest = channel_row("UC_guest", "Guest")
+    short = dialog_run([channel_row("UC_owner", ""), guest])
+    long = dialog_run([channel_row("UC_owner", "Owner"), guest])
+    video = related_video([short], [long], badges)
+    expect(video["ucid"]).to eq("UC_owner")
+    expect(video["author"]).to eq("Owner")
+    expect(video["author_verified"]).to eq("true")
+    byline = render_related_author(video)
+    expect(byline.xpath_nodes("//a").map(&.["href"])).to eq(["/channel/UC_owner", "/channel/UC_guest"])
+    expect(byline.xpath_nodes("//i").size).to eq(1)
+    expect(byline.xpath_nodes(%(//a[@href="/channel/UC_owner"]/i)).size).to eq(1)
+  end
+
+  it "does not put an uploader badge on a group name when all channel IDs are missing" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    run = dialog_run([channel_row("", "Owner"), channel_row("", "Guest")]).merge({"text" => "Owner and Guest"})
+    video = related_video([run], badges: badges)
+    expect(video["author"]).to eq("Owner and Guest")
+    expect(video["author_verified"]).to eq("false")
+  end
+
   it "keeps both guest links without transferring a skipped uploader's badge" do
     video = verified_dialog([channel_row("", "Uploader"), channel_row("UC_a", "A"), channel_row("UC_b", "B")])
     byline = render_related_author(video)
