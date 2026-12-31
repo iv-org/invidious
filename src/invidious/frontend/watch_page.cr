@@ -1,6 +1,26 @@
 module Invidious::Frontend::WatchPage
   extend self
 
+  def related_video_author(video : Hash(String, String)) : String
+    String.build do |html|
+      # The owner badge belongs to the primary author only.
+      owner = video["ucid"]
+      html << %(<a href="/channel/) << HTML.escape(owner) << %(">) unless owner.empty?
+      html << HTML.escape(video["author"])
+      if video["author_verified"]? == "true"
+        html << %(&nbsp;<i class="icon ion ion-md-checkmark-circle"></i>)
+      end
+      html << "</a>" unless owner.empty?
+
+      if channels = video["channels"]?
+        Hash(String, String).from_json(channels).each do |id, name|
+          next if id == owner
+          html << %(, <a href="/channel/) << HTML.escape(id) << %(">) << HTML.escape(name) << "</a>"
+        end
+      end
+    end
+  end
+
   # A handy structure to pass many elements at
   # once to the download widget function
   struct VideoAssets

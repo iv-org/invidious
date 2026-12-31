@@ -1,13 +1,20 @@
 require "../../parsers_helper.cr"
+require "../../../src/invidious/frontend/watch_page"
 
-private def related_video(runs, long_runs = [] of JSON::Any)
+private def related_video(runs, long_runs = [] of JSON::Any, badges = [] of JSON::Any)
   input = {
     "videoId"         => "abc",
     "title"           => {"simpleText" => "Clip"},
     "shortBylineText" => {"runs" => runs},
     "longBylineText"  => {"runs" => long_runs},
+    "ownerBadges"     => badges,
   }
   Invidious::Videos::Parser.parse_related_video(JSON.parse(input.to_json)).not_nil!
+end
+
+private def render_related_author(video)
+  html = Invidious::Frontend::WatchPage.related_video_author(video.transform_values(&.as_s))
+  XML.parse_html(html)
 end
 
 private def channel_row(id, name)
@@ -21,6 +28,33 @@ private def channel_row(id, name)
 end
 
 Spectator.describe "related video author links" do
+  it "renders the owner badge only on the primary channel in a collaboration" do
+    runs = [
+      {"text" => "A & B", "navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_a"}}},
+      {"text" => "乙", "navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_b"}}},
+    ]
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    video = related_video(runs, badges: badges)
+    byline = render_related_author(video)
+    expect(byline.xpath_nodes("//a").size).to eq(2)
+    expect(byline.xpath_nodes("//i").size).to eq(1)
+    expect(byline.xpath_nodes(%(//a[@href="/channel/UC_a"]/i[contains(@class, "ion-md-checkmark-circle")])).size).to eq(1)
+
+    unverified = render_related_author(related_video(runs))
+    expect(unverified.xpath_nodes("//i").size).to eq(0)
+    expect(unverified.content.strip).to eq("A & B, 乙")
+    expect(unverified.xpath_nodes(%(//a[@href="/channel/UC_b"])).first.content).to eq("乙")
+  end
+
+  it "retains verified bylines with and without a single channel link" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED_ARTIST"}}]
+    run = {"text" => "A", "navigationEndpoint" => {"browseEndpoint" => {"browseId" => "UC_a"}}}
+    linked = related_video([run], badges: badges)
+    unlinked = related_video([{"text" => "A"}], badges: badges)
+    expect(render_related_author(linked).xpath_nodes("//a/i").size).to eq(1)
+    expect(render_related_author(unlinked).xpath_nodes("//i").size).to eq(1)
+  end
+
   it "keeps each collaborator reachable regardless of dialog language" do
     rows = [channel_row("", "Unknown"), channel_row("UC_a", "A & B"),
             channel_row("UC_b", "乙"), channel_row("UC_a", "Duplicate")]
