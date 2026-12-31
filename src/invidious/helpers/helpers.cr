@@ -33,11 +33,15 @@ module Invidious::Helpers
       "<br/>": "\n",
     })
 
-    if !description.empty?
-      description = XML.parse_html(description).content.strip("\n ")
-    end
+    return "" if description.empty?
 
-    return description
+    document = XML.parse_html(description)
+    return document.content.strip("\n ") unless description.includes?("channel-emoji")
+
+    # Images have no text nodes. Keep shortcodes in document order, falling
+    # back to the accessible label for older channel emoji markup.
+    nodes = document.xpath_nodes(%(//text() | //img[@class="channel-emoji"]))
+    nodes.join { |node| node.text? ? node.content : (node["data-shortcode"]? || node["alt"]? || "") }.strip("\n ")
   end
 
   def cache_annotation(id, annotations)

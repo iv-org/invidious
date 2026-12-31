@@ -1,4 +1,5 @@
 require "../../parsers_helper.cr"
+require "../../../src/invidious/helpers/helpers"
 
 private def attachment(start, length, url = "https://lh3.googleusercontent.com/icon=w24", label = "Wave")
   source = {"url" => url, "width" => 24, "height" => 24}
@@ -23,6 +24,46 @@ private def link_at(start, length)
 end
 
 Spectator.describe "custom emoji in comments and descriptions" do
+  it "keeps the original shortcode in plain text even when the image label differs" do
+    html = render_runs(":wave:", [attachment(0, 6)])
+    expect(html).to contain(%(alt="Wave"))
+    expect(Invidious::Helpers.html_to_content(html)).to eq(":wave:")
+  end
+
+  it "keeps shortcodes in order with text, links and escaped characters" do
+    html = render_runs("Hi :wave: there & :a:", [attachment(3, 6), attachment(18, 3)], [link_at(10, 5)])
+    expect(Invidious::Helpers.html_to_content(html)).to eq("Hi :wave: there & :a:")
+  end
+
+  it "falls back to the alt text of older emoji images and ignores unrelated images" do
+    html = %(Hi<img alt="unrelated"><br><img class="channel-emoji" alt=":wave:">)
+    expect(Invidious::Helpers.html_to_content(html)).to eq("Hi\n:wave:")
+  end
+
+  it "escapes the shortcode in markup and decodes it once in plain text" do
+    html = render_runs(%(:a&":), [attachment(0, 5)])
+    expect(html).to contain(%(data-shortcode=":a&amp;&quot;:"))
+    expect(Invidious::Helpers.html_to_content(html)).to eq(%(:a&":))
+  end
+
+  it "keeps a link starting inside an unsupported attachment after a non-BMP character" do
+    html = render_runs("🌊 Go!", [attachment(0, 4)], [link_at(3, 2)])
+    expect(html).to eq(%(🌊 <a href="/watch?v=other">Go</a>!))
+  end
+
+  it "gives links precedence over crossing spans but preserves adjacent emoji" do
+    html = render_runs(":a:Go:b:", [attachment(0, 5), attachment(0, 3), attachment(5, 3)], [link_at(3, 2)])
+    expect(html.scan(/<img /).size).to eq(2)
+    expect(html).to contain(%(<a href="/watch?v=other">Go</a>))
+  end
+
+  it "ignores commands without an endpoint and tracks later links in UTF-16 order" do
+    commands = [link_at(8, 2), {"startIndex" => 0, "length" => 4}, link_at(3, 2)]
+    html = render_runs(":a:Go 🌊Hi", [attachment(0, 3), attachment(6, 3)], commands)
+    expect(html).to start_with("<img ")
+    expect(html).to end_with(%(<a href="/watch?v=other">Go</a> 🌊<a href="/watch?v=other">Hi</a>))
+  end
+
   it "walks links and images together in UTF-16 order" do
     html = render_runs("🌊 :wave: Go &", [attachment(3, 6)], [link_at(10, 2)])
     expect(html).to start_with("🌊 <img ")

@@ -65,7 +65,7 @@ private def channel_emoji(run : JSON::Any, text : String) : String?
     path = HTML.escape(uri.path)
     width = (source["width"]?.try(&.as_i?) || 24).clamp(1, 96)
     height = (source["height"]?.try(&.as_i?) || 24).clamp(1, 96)
-    return %(<img class="channel-emoji" width="#{width}" height="#{height}" src="/ggpht#{path}" alt="#{alt}" title="#{alt}" />)
+    return %(<img class="channel-emoji" width="#{width}" height="#{height}" src="/ggpht#{path}" alt="#{alt}" title="#{alt}" data-shortcode="#{text}" />)
   end
   nil
 end
@@ -84,8 +84,7 @@ def parse_description(desc, video_id : String) : String?
     return String.build { |output| copy_string(output, iter, size) }
   end
 
-  # Both arrays use UTF-16 offsets into the same text. At equal offsets keep
-  # the link, and ignore decorations that take up no characters.
+  # Both arrays use UTF-16 offsets into the same text.
   spans = [] of Tuple(Int32, Int32, Bool, JSON::Any)
   {commands, attachments}.each_with_index do |runs, kind|
     next unless runs
@@ -93,14 +92,24 @@ def parse_description(desc, video_id : String) : String?
       start = run["startIndex"]?.try &.as_i64?
       length = run["length"]?.try &.as_i64?
       next unless start && length && start >= 0 && length > 0 && length <= size - start
-      spans << {start.to_i, length.to_i, kind == 1, run}
+      attachment = kind == 1
+      data = attachment ? run : run.dig?("onTap", "innertubeCommand")
+      spans << {start.to_i, length.to_i, attachment, data} if data
     end
   end
   spans.sort_by! { |span| {span[0], span[2] ? 1 : 0} }
+  link_starts = spans.compact_map { |start, _, attachment, _| start unless attachment }
 
   String.build do |output|
     index = 0
-    spans.each do |start, length, attachment, run|
+    link_index = 0
+    spans.each do |start, length, attachment, data|
+      # Do not advance the text iterator across the start of the next link.
+      if attachment
+        next if start + length > (link_starts[link_index]? || size)
+      else
+        link_index += 1
+      end
       next if start < index
       index += copy_string(output, iter, start - index)
       next unless index == start
@@ -109,11 +118,9 @@ def parse_description(desc, video_id : String) : String?
         index += copy_string(part, iter, length)
       end
       if attachment
-        output << (channel_emoji(run, text) || text)
-      elsif endpoint = run.dig?("onTap", "innertubeCommand")
-        output << parse_link_endpoint(endpoint, text, video_id)
+        output << (channel_emoji(data, text) || text)
       else
-        output << text
+        output << parse_link_endpoint(data, text, video_id)
       end
     end
     copy_string(output, iter, size - index) if index < size
