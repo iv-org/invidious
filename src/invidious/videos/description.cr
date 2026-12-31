@@ -13,32 +13,14 @@ private def utf16_length(content : String) : Int32
   u16_size
 end
 
-private def copy_string(str : String::Builder, iter : Iterator, count : Int) : Int
-  copied = 0
-  while copied < count
-    cp = iter.next
-    break if cp.is_a?(Iterator::Stop)
-
-    if cp == 0x26 # Ampersand (&)
-      str << "&amp;"
-    elsif cp == 0x27 # Single quote (')
-      str << "&#39;"
-    elsif cp == 0x22 # Double quote (")
-      str << "&quot;"
-    elsif cp == 0x3C # Less-than (<)
-      str << "&lt;"
-    elsif cp == 0x3E # Greater than (>)
-      str << "&gt;"
-    else
-      str << cp.chr
-    end
-
-    # A codepoint from the SMP counts twice
-    copied += 1 if cp > 0xFFFF
-    copied += 1
+# Char::Reader is passed by value. A rejected attachment can be inspected
+# without advancing past another span that starts inside it.
+private def advance_utf16(reader : Char::Reader, index : Int32, target : Int32)
+  while index < target && reader.has_next?
+    index += reader.current_char.ord > 0xFFFF ? 2 : 1
+    reader.next_char
   end
-
-  return copied
+  {reader, index}
 end
 
 # Only proxy channel images. Unicode emoji and other decorations keep their text.
@@ -78,13 +60,12 @@ def parse_description(desc, video_id : String) : String?
 
   commands = desc["commandRuns"]?.try &.as_a?
   attachments = desc["attachmentRuns"]?.try &.as_a?
-  size = content.ascii_only? ? content.bytesize : utf16_length(content)
-  iter = content.each_codepoint
   if (commands.nil? || commands.empty?) && (attachments.nil? || attachments.empty?)
-    return String.build { |output| copy_string(output, iter, size) }
+    return HTML.escape(content)
   end
 
   # Both arrays use UTF-16 offsets into the same text.
+  size = content.ascii_only? ? content.bytesize : utf16_length(content)
   spans = [] of Tuple(Int32, Int32, Bool, JSON::Any)
   {commands, attachments}.each_with_index do |runs, kind|
     next unless runs
@@ -101,6 +82,7 @@ def parse_description(desc, video_id : String) : String?
   link_starts = spans.compact_map { |start, _, attachment, _| start unless attachment }
 
   String.build do |output|
+    reader = Char::Reader.new(content)
     index = 0
     link_index = 0
     spans.each do |start, length, attachment, data|
@@ -116,18 +98,23 @@ def parse_description(desc, video_id : String) : String?
         length -= index - start
         start = index
       end
-      index += copy_string(output, iter, start - index)
+      from = reader.pos
+      reader, index = advance_utf16(reader, index, start)
+      HTML.escape(content.to_slice[from...reader.pos], output)
       next unless index == start
+      next if attachment && reader.current_char != ':'
 
-      text = String.build(length) do |part|
-        index += copy_string(part, iter, length)
-      end
+      after, finish = advance_utf16(reader, index, start + length)
+      text = HTML.escape(content.byte_slice(reader.pos, after.pos - reader.pos))
       if attachment
-        output << (channel_emoji(data, text) || text)
+        emoji = channel_emoji(data, text)
+        next unless emoji
+        output << emoji
       else
         output << parse_link_endpoint(data, text, video_id)
       end
+      reader, index = after, finish
     end
-    copy_string(output, iter, size - index) if index < size
+    HTML.escape(content.to_slice[reader.pos..], output)
   end
 end

@@ -79,6 +79,19 @@ Spectator.describe "custom emoji in comments and descriptions" do
     expect(Invidious::Helpers.html_to_content(html)).to eq(%(:a&":))
   end
 
+  it "keeps a supported emoji inside an unsupported attachment" do
+    html = render_runs("A :x:", [attachment(0, 5), attachment(2, 3)])
+    expect(html).to eq(render_runs("A :x:", [attachment(2, 3)]))
+    expect(html).to start_with("A <img ")
+    expect(Invidious::Helpers.html_to_content(html)).to eq("A :x:")
+  end
+
+  it "keeps a later emoji after rejecting an overlapping image source" do
+    html = render_runs("🌊 :a:x:", [attachment(3, 3, "https://example.org/a"), attachment(5, 3)])
+    expect(html).to start_with("🌊 :a<img ")
+    expect(Invidious::Helpers.html_to_content(html)).to eq("🌊 :a:x:")
+  end
+
   it "keeps a link starting inside an unsupported attachment after a non-BMP character" do
     html = render_runs("🌊 Go!", [attachment(0, 4)], [link_at(3, 2)])
     expect(html).to eq(%(🌊 <a href="/watch?v=other">Go</a>!))
