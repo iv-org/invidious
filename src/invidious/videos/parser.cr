@@ -3,6 +3,42 @@ require "json"
 module Invidious::Videos::Parser
   extend self
 
+  # Dialog titles are translated. Identify collaborators by their channel
+  # endpoints, and keep the first occurrence when both bylines repeat a channel.
+  private def related_channels(related : JSON::Any) : Hash(String, String)
+    channels = {} of String => String
+    {"shortBylineText", "longBylineText"}.each do |key|
+      runs = related.dig?(key, "runs").try &.as_a?
+      next unless runs
+
+      runs.each do |run|
+        endpoint = run["navigationEndpoint"]?
+        next unless endpoint
+
+        if id = endpoint.dig?("browseEndpoint", "browseId").try &.as_s?
+          name = run["text"]?.try &.as_s?
+          channels[id] ||= name if name && !name.blank? && id.matches?(/\AUC[\w-]+\z/)
+        end
+
+        items = endpoint.dig?("showDialogCommand", "panelLoadingStrategy", "inlineContent",
+          "dialogViewModel", "customContent", "listViewModel", "listItems").try &.as_a?
+        next unless items
+
+        items.each do |item|
+          row = item["listItemViewModel"]?
+          next unless row
+          name = row.dig?("title", "content").try &.as_s?
+          id = row.dig?("rendererContext", "commandContext", "onTap",
+            "innertubeCommand", "browseEndpoint", "browseId").try &.as_s?
+          next unless name && id && id.matches?(/\AUC[\w-]+\z/)
+          next if name.blank?
+          channels[id] ||= name
+        end
+      end
+    end
+    channels
+  end
+
   # Use to parse both "compactVideoRenderer" and "endScreenVideoRenderer".
   # The former is preferred as it has more videos in it. The second has
   # the same 11 first entries as the compact rendered.
@@ -19,14 +55,17 @@ module Invidious::Videos::Parser
       decode_length_seconds(box.as_s).to_s
     end
 
-    # Both have "short", so the "long" option shouldn't be required
-    channel_info = (related["shortBylineText"]? || related["longBylineText"]?)
-      .try &.dig?("runs", 0)
-
-    author = channel_info.try &.dig?("text")
+    channels = related_channels(related)
+    # The API and cached video fields expect one primary author and string values.
+    if primary = channels.first?
+      ucid, name = primary
+      author = JSON::Any.new(name)
+    else
+      author = related.dig?("shortBylineText", "runs", 0, "text") ||
+               related.dig?("longBylineText", "runs", 0, "text")
+      ucid = ""
+    end
     author_verified = has_verified_badge?(related["ownerBadges"]?).to_s
-
-    ucid = channel_info.try { |ci| HelperExtractors.get_browse_id(ci) }
 
     short_view_count = related.try do |r|
       HelperExtractors.get_short_view_count(r).to_s
@@ -34,25 +73,29 @@ module Invidious::Videos::Parser
 
     LOGGER.trace("parse_related_video: Found \"watchNextEndScreenRenderer\" container")
 
-    if published_time_text = related["publishedTimeText"]?
-      decoded_time = decode_date(published_time_text["simpleText"].to_s)
-      published = decoded_time.to_rfc3339.to_s
-    else
-      published = nil
+    # Localized relative dates are optional. Keep the recommendation and its channels.
+    published = related.dig?("publishedTimeText", "simpleText").try(&.as_s?).try do |text|
+      begin
+        decode_date(text).to_rfc3339
+      rescue
+        nil
+      end
     end
 
     # TODO: when refactoring video types, make a struct for related videos
     # or reuse an existing type, if that fits.
-    return {
+    video = {
       "id"               => related["videoId"],
       "title"            => related["title"]["simpleText"],
       "author"           => author || JSON::Any.new(""),
-      "ucid"             => JSON::Any.new(ucid || ""),
+      "ucid"             => JSON::Any.new(ucid),
       "length_seconds"   => JSON::Any.new(length || "0"),
       "short_view_count" => JSON::Any.new(short_view_count || "0"),
       "author_verified"  => JSON::Any.new(author_verified),
       "published"        => JSON::Any.new(published || ""),
     }
+    video["channels"] = JSON::Any.new(channels.to_json) if channels.size > 1
+    video
   end
 
   # Builds the minimal "error" info hash returned when a video can't be
