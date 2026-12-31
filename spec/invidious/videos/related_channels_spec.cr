@@ -76,6 +76,24 @@ Spectator.describe "related video author links" do
     expect(video["author_verified"]).to eq("false")
   end
 
+  it "does not verify a plain short byline when the long byline identifies a collaboration" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    dialog = dialog_run([channel_row("", "Owner"), channel_row("", "Guest")])
+    video = related_video([{"text" => "Owner and Guest"}], [dialog], badges)
+    expect(video["author"]).to eq("Owner and Guest")
+    expect(video["ucid"]).to eq("")
+    expect(video["author_verified"]).to eq("false")
+    expect(render_related_author(video).xpath_nodes("//i").size).to eq(0)
+  end
+
+  it "recognizes a collaboration in a later run without guessing from the byline language" do
+    badges = [{"metadataBadgeRenderer" => {"style" => "BADGE_STYLE_TYPE_VERIFIED"}}]
+    dialog = dialog_run([channel_row("", "甲"), channel_row("", "乙")])
+    video = related_video([{"text" => "甲和乙"}, dialog], badges: badges)
+    expect(video["author"]).to eq("甲和乙")
+    expect(video["author_verified"]).to eq("false")
+  end
+
   it "keeps both guest links without transferring a skipped uploader's badge" do
     video = verified_dialog([channel_row("", "Uploader"), channel_row("UC_a", "A"), channel_row("UC_b", "B")])
     byline = render_related_author(video)

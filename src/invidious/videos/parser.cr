@@ -5,11 +5,12 @@ module Invidious::Videos::Parser
 
   # Dialog titles are translated. Identify collaborators by their channel
   # endpoints, and keep the first occurrence when both bylines repeat a channel.
-  private def related_channels(related : JSON::Any) : Tuple(Hash(String, String), String?)
+  private def related_channels(related : JSON::Any) : Tuple(Hash(String, String), String?, Bool)
     channels = {} of String => String
     # Capture the uploader before filtering. An empty ID means the first
     # channel was unidentifiable, so a later guest cannot take its place.
     owner_id = nil
+    has_dialog = false
     {"shortBylineText", "longBylineText"}.each do |key|
       runs = related.dig?(key, "runs").try &.as_a?
       next unless runs
@@ -25,7 +26,10 @@ module Invidious::Videos::Parser
           channels[id] ||= name if name && !name.blank? && id.matches?(/\AUC[\w-]+\z/)
         end
 
-        items = endpoint.dig?("showDialogCommand", "panelLoadingStrategy", "inlineContent",
+        dialog = endpoint["showDialogCommand"]?.try &.as_h?
+        next unless dialog
+        has_dialog = true
+        items = dialog.dig?("panelLoadingStrategy", "inlineContent",
           "dialogViewModel", "customContent", "listViewModel", "listItems").try &.as_a?
         next unless items
 
@@ -38,7 +42,7 @@ module Invidious::Videos::Parser
         end
       end
     end
-    {channels, owner_id}
+    {channels, owner_id, has_dialog}
   end
 
   # Use to parse both "compactVideoRenderer" and "endScreenVideoRenderer".
@@ -57,14 +61,13 @@ module Invidious::Videos::Parser
       decode_length_seconds(box.as_s).to_s
     end
 
-    channels, owner_id = related_channels(related)
+    channels, owner_id, has_dialog = related_channels(related)
     if channels.empty?
-      # Keep the badge on a plain uploader name. A dialog title can refer to several authors.
-      run = related.dig?("shortBylineText", "runs", 0)
-      run = related.dig?("longBylineText", "runs", 0) unless run.try(&.["text"]?)
-      author = run.try &.["text"]?
+      author = related.dig?("shortBylineText", "runs", 0, "text") ||
+               related.dig?("longBylineText", "runs", 0, "text")
       ucid = ""
-      is_owner = !author.to_s.blank? && !run.try(&.dig?("navigationEndpoint", "showDialogCommand"))
+      # Either byline can identify a group even when the displayed text is plain.
+      is_owner = !has_dialog && !author.to_s.blank?
     else
       # The long byline may supply the uploader's name after a guest was added.
       ucid = owner_id && channels.has_key?(owner_id) ? owner_id : channels.first_key
