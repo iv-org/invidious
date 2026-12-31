@@ -1,5 +1,6 @@
 require "json"
 require "uri"
+require "html"
 
 # size < bytesize, so we need to count the number of characters that are
 # two UInt16 wide.
@@ -40,56 +41,81 @@ private def copy_string(str : String::Builder, iter : Iterator, count : Int) : I
   return copied
 end
 
+# Only proxy channel images. Unicode emoji and other decorations keep their text.
+private def channel_emoji(run : JSON::Any, text : String) : String?
+  return unless text.matches?(/\A:[^:\s]+:\z/)
+  image = run.dig?("element", "type", "imageType", "image")
+  sources = image.try &.dig?("sources").try(&.as_a?)
+  return unless sources
+
+  sources.each do |source|
+    url = source["url"]?.try &.as_s?
+    next unless url
+    begin
+      uri = URI.parse(url)
+    rescue URI::Error
+      next
+    end
+    next unless uri.scheme == "https" && uri.host.in?({"yt3.ggpht.com", "lh3.googleusercontent.com", "yt3.googleusercontent.com"})
+    next unless uri.path.starts_with?('/') && uri.path.size > 1
+    next if uri.path.starts_with?("//")
+
+    label = run.dig?("element", "properties", "accessibilityProperties", "label").try &.as_s?
+    alt = label && !label.blank? ? HTML.escape(label) : text
+    path = HTML.escape(uri.path)
+    width = (source["width"]?.try(&.as_i?) || 24).clamp(1, 96)
+    height = (source["height"]?.try(&.as_i?) || 24).clamp(1, 96)
+    return %(<img class="channel-emoji" width="#{width}" height="#{height}" src="/ggpht#{path}" alt="#{alt}" title="#{alt}" />)
+  end
+  nil
+end
+
 def parse_description(desc, video_id : String) : String?
   return "" if desc.nil?
 
   content = desc["content"].as_s
   return "" if content.empty?
 
-  commands = desc["commandRuns"]?.try &.as_a
-  if commands.nil?
-    # Slightly faster than HTML.escape, as we're only doing one pass on
-    # the string instead of five for the standard library
-    return String.build do |str|
-      content_size = content.ascii_only? ? content.size : utf16_length(content)
-      copy_string(str, content.each_codepoint, content_size)
-    end
+  commands = desc["commandRuns"]?.try &.as_a?
+  attachments = desc["attachmentRuns"]?.try &.as_a?
+  size = content.ascii_only? ? content.bytesize : utf16_length(content)
+  iter = content.each_codepoint
+  if (commands.nil? || commands.empty?) && (attachments.nil? || attachments.empty?)
+    return String.build { |output| copy_string(output, iter, size) }
   end
 
-  # Not everything is stored in UTF-8 on youtube's side. The SMP codepoints
-  # (0x10000 and above) are encoded as UTF-16 surrogate pairs, which are
-  # automatically decoded by the JSON parser. It means that we need to count
-  # copied byte in a special manner, preventing the use of regular string copy.
-  iter = content.each_codepoint
-
-  index = 0
-
-  return String.build do |str|
-    commands.each do |command|
-      cmd_start = command["startIndex"].as_i
-      cmd_length = command["length"].as_i
-
-      # Copy the text chunk between this command and the previous if needed.
-      length = cmd_start - index
-      index += copy_string(str, iter, length)
-
-      # We need to copy the command's text using the iterator
-      # and the special function defined above.
-      cmd_content = String.build(cmd_length) do |str2|
-        copy_string(str2, iter, cmd_length)
-      end
-
-      link = cmd_content
-      if on_tap = command.dig?("onTap", "innertubeCommand")
-        link = parse_link_endpoint(on_tap, cmd_content, video_id)
-      end
-      str << link
-      index += cmd_length
+  # Both arrays use UTF-16 offsets into the same text. At equal offsets keep
+  # the link, and ignore decorations that take up no characters.
+  spans = [] of Tuple(Int32, Int32, Bool, JSON::Any)
+  {commands, attachments}.each_with_index do |runs, kind|
+    next unless runs
+    runs.each do |run|
+      start = run["startIndex"]?.try &.as_i64?
+      length = run["length"]?.try &.as_i64?
+      next unless start && length && start >= 0 && length > 0 && length <= size - start
+      spans << {start.to_i, length.to_i, kind == 1, run}
     end
+  end
+  spans.sort_by! { |span| {span[0], span[2] ? 1 : 0} }
 
-    # Copy the end of the string (past the last command).
-    content_size = content.ascii_only? ? content.size : utf16_length(content)
-    remaining_length = content_size - index
-    copy_string(str, iter, remaining_length) if remaining_length > 0
+  String.build do |output|
+    index = 0
+    spans.each do |start, length, attachment, run|
+      next if start < index
+      index += copy_string(output, iter, start - index)
+      next unless index == start
+
+      text = String.build(length) do |part|
+        index += copy_string(part, iter, length)
+      end
+      if attachment
+        output << (channel_emoji(run, text) || text)
+      elsif endpoint = run.dig?("onTap", "innertubeCommand")
+        output << parse_link_endpoint(endpoint, text, video_id)
+      else
+        output << text
+      end
+    end
+    copy_string(output, iter, size - index) if index < size
   end
 end
